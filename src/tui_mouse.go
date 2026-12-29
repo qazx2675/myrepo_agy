@@ -52,7 +52,7 @@ func (u *ui) handleMouse(ev *tcell.EventMouse) {
 		return
 	}
 	x, y := ev.Position()
-	if n := wheelStep(b); n != 0 && u.mouse.wheel.has(x, y) {
+	if n := wheelStep(b); n != 0 && !u.filterMode && u.mouse.wheel.has(x, y) {
 		u.msg = ""
 		if u.tab == 3 {
 			u.histTop = max(0, u.histTop+n)
@@ -64,6 +64,7 @@ func (u *ui) handleMouse(ev *tcell.EventMouse) {
 	if !press {
 		return
 	}
+	u.searchFocus = false
 	for _, h := range u.mouse.hits {
 		if y == h.y && x >= h.x && x < h.x+h.w {
 			u.msg = ""

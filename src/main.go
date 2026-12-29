@@ -10,21 +10,23 @@ import (
 	"syscall"
 )
 
-const Version = "1.3.0"
+const Version = "1.4.0"
 
 // helpText 는 실행한 이름으로 안내한다 (gosh 에서는 srv_handover, 단독 배포는 ./srv_handover_os8).
 func helpText(run string) string {
 	name := filepath.Base(run)
 	s := "srv_handover - 서비스 이관 대상 서버 점검·기록 도구\n"
 	for _, l := range [][2]string{
-		{"", "화면(TUI) 실행"},
+		{"", "화면(TUI) 실행 (최초 1회 조사, r 수동 재조사)"},
+		{" --auto", "화면(TUI) 실행 + 2시간마다 HW장애 자동 재조사"},
+		{" --reset", "점검 상태만 초기화 (비고·메모·이관기록 유지)"},
 		{" check", "점검 1회 (화면 없음)"},
 		{" cron install", "08:00 14:00 16:30 자동 점검 등록"},
 		{" cron remove", "자동 점검 해제"},
 		{" -v", "버전"},
 		{" -h", "도움말"},
 	} {
-		s += fmt.Sprintf("  %s  %s  예) %s%s\n", pad(name+l[0], len(name)+14), pad(l[1], 34), run, l[0])
+		s += fmt.Sprintf("  %s  %s  예) %s%s\n", pad(name+l[0], len(name)+14), pad(l[1], 44), run, l[0])
 	}
 	return s
 }
@@ -44,6 +46,8 @@ func run(args []string) int {
 		fmt.Print(helpText(os.Args[0]))
 		return 0
 	case cmd == "" && len(args) == 0:
+	case cmd == "--auto" && len(args) == 1:
+	case cmd == "--reset" && len(args) == 1:
 	case cmd == "check" && len(args) == 1:
 	case cmd == "cron" && len(args) == 2 && (args[1] == "install" || args[1] == "remove"):
 	default:
@@ -83,12 +87,32 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "시작 실패:", err)
 		return 1
 	}
-	if cmd == "check" {
+	switch cmd {
+	case "check":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
 		return cliCheck(ctx, e)
+	case "--reset":
+		return cliReset(e)
+	case "--auto":
+		return runTUI(e, true)
 	}
-	return runTUI(e)
+	return runTUI(e, false)
+}
+
+func cliReset(e *Engine) int {
+	l, err := e.LockCheck()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "초기화 실패:", err)
+		return 1
+	}
+	defer l.Release()
+	if err := e.ResetProbe(l); err != nil {
+		fmt.Fprintln(os.Stderr, "초기화 실패:", err)
+		return 1
+	}
+	fmt.Println("점검 상태를 초기화했습니다 (비고·메모·이관 기록·작업 이력 유지).")
+	return 0
 }
 
 func cliCheck(ctx context.Context, e *Engine) int {

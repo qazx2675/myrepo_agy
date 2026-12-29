@@ -313,49 +313,153 @@ func (d *memoDlg) key(u *ui, ev *tcell.EventKey) {
 	}
 }
 
-// ---- 목록 검색
+// ---- 백그라운드 진행 / 결과 보기 (p)
 
-type filterDlg struct {
-	ed *editor
+type progressDlg struct {
+	top   int
+	room  int
+	focus int
 }
 
-func (d *filterDlg) editor() *editor { return d.ed }
-func (d *filterDlg) release()        {}
+func (d *progressDlg) editor() *editor { return nil }
+func (d *progressDlg) release()        {}
 
-func (d *filterDlg) draw(u *ui, c *canvas) {
-	dlgTitle(c, "서버 목록 검색 (hostname · 모델 · 벤더 · 업무 · 사업부 · 비고)")
-	d.ed.draw(u, c, 2, 3, 100, 1)
-	c.put(2, 5, "Enter 적용 (빈칸이면 해제) · Esc 닫기 (이전 검색 유지)", cDim)
+func (d *progressDlg) buttons(u *ui) []button {
+	if u.job != nil {
+		return []button{
+			{"중단", func(u *ui) {
+				if u.job != nil {
+					u.job.cancel()
+					u.msg = u.job.name + " 중단을 요청했습니다"
+				}
+			}},
+			{"계속 보기 (Esc)", (*ui).closeDlg},
+		}
+	}
+	var btns []button
+	if u.lastJobCopy != nil {
+		btns = append(btns, button{"코멘트 복사", func(u *ui) {
+			fn := u.lastJobCopy
+			u.closeDlg()
+			fn(u)
+		}})
+	}
+	btns = append(btns, button{"새로고침 (r)", func(u *ui) {
+		u.refresh()
+		if u.job != nil {
+			d.focus = 1
+		}
+	}})
+	btns = append(btns, closeButton)
+	return btns
+}
+
+func (d *progressDlg) draw(u *ui, c *canvas) {
+	if u.job != nil {
+		doneN, totalN, cur := u.job.progress()
+		dlgTitle(c, "백그라운드 진행 현황 (p)")
+		c.put(2, 3, fmt.Sprintf("%s 실행 중%s", u.job.name, u.job.note), cCyan, opt{bold: true})
+		ratio := 0.0
+		if totalN > 0 {
+			ratio = float64(doneN) / float64(totalN)
+		}
+		barW := max(10, min(50, c.w-22))
+		c.hbar(2, 5, barW, ratio, cCyan)
+		c.put(barW+4, 5, fmt.Sprintf("%d / %d (%d%%)", doneN, totalN, int(ratio*100+.5)), cWhite, opt{bold: true})
+		curText := "응답 대기 중..."
+		if cur != "" {
+			curText = "최근 응답: " + cur
+		}
+		c.put(2, 7, cut(curText, c.w-4), cFg)
+		c.put(2, 9, "Esc 로 닫아도 백그라운드에서 계속 진행됩니다.", cDim)
+		btns := d.buttons(u)
+		d.focus = max(0, min(d.focus, len(btns)-1))
+		x := 2
+		for i, b := range btns {
+			fg, bg := cFg, cBar
+			if i == d.focus {
+				fg, bg = cWhite, cSel
+			}
+			x = c.put(x, 11, "  "+b.label+"  ", fg, opt{bg, i == d.focus}) + 2
+		}
+		c.put(2, 13, "←→ 고르기 · Enter 실행 · Esc 닫기", cDim)
+		u.drawDlgMsg(c)
+		return
+	}
+
+	title := "최근 점검 / HT 조사 결과 (p)"
+	if u.lastJobTitle != "" {
+		title = u.lastJobTitle
+		if u.lastJobTime != "" {
+			title += " · " + u.lastJobTime
+		}
+	}
+	dlgTitle(c, title)
+	body := u.lastJobBody
+	if body == "" {
+		body = "아직 완료된 백그라운드 점검 기록이 없습니다.\n\nr 키를 눌러 새로고침하거나 시작 시 자동 조사를 기다리세요."
+	}
+	lines := wrap(body, max(20, c.w-4))
+	d.room = max(3, c.h-9)
+	d.top = max(0, min(d.top, len(lines)-d.room))
+	show := lines[d.top:min(len(lines), d.top+d.room)]
+	for i, l := range show {
+		c.put(2, 3+i, l, cFg)
+	}
+	y := 3 + len(show) + 1
+	if len(lines) > d.room {
+		c.put(2, y-1, fmt.Sprintf("%d-%d / %d줄 (↑↓ PgUp PgDn)", d.top+1, d.top+len(show), len(lines)), cDim)
+	}
+	btns := d.buttons(u)
+	d.focus = max(0, min(d.focus, len(btns)-1))
+	x := 2
+	for i, b := range btns {
+		fg, bg := cFg, cBar
+		if i == d.focus {
+			fg, bg = cWhite, cSel
+		}
+		x = c.put(x, y, "  "+b.label+"  ", fg, opt{bg, i == d.focus}) + 2
+	}
+	c.put(2, y+2, "←→ 고르기 · Enter 실행 · r 새로고침 · Esc 닫기", cDim)
 	u.drawDlgMsg(c)
 }
 
-func (d *filterDlg) key(u *ui, ev *tcell.EventKey) {
+func (d *progressDlg) key(u *ui, ev *tcell.EventKey) {
+	btns := d.buttons(u)
+	n := len(btns)
+	d.focus = max(0, min(d.focus, n-1))
 	switch ev.Key() {
 	case tcell.KeyEscape:
-		u.dlg = nil
+		u.closeDlg()
 	case tcell.KeyEnter:
-		u.search = strings.TrimSpace(d.ed.text())
-		u.dlg = nil
-		u.resetSel()
-	default:
-		d.ed.key(ev)
+		btns[d.focus].fn(u)
+	case tcell.KeyRight, tcell.KeyTab:
+		d.focus = (d.focus + 1) % n
+	case tcell.KeyLeft, tcell.KeyBacktab:
+		d.focus = (d.focus + n - 1) % n
+	case tcell.KeyUp:
+		d.top--
+	case tcell.KeyDown:
+		d.top++
+	case tcell.KeyPgUp:
+		d.top -= d.room
+	case tcell.KeyPgDn:
+		d.top += d.room
+	case tcell.KeyRune:
+		r := ev.Rune()
+		if j, ok := jamo[r]; ok {
+			r = j
+		}
+		if r == 'r' && u.job == nil {
+			u.refresh()
+			if u.job != nil {
+				d.focus = 1
+			}
+		} else if r == 'p' {
+			u.closeDlg()
+		}
 	}
 }
-
-// ---- 서비스 가동 요청 뒤 인시던트명 입력
-
-type askDlg struct {
-	top     int // 저장 대상 목록의 첫 줄
-	hosts   []string
-	comment string
-	ed      *editor
-	locks   *HostLocks
-	err     string
-	empty   bool // 빈 이름 저장을 한 번 물었다
-}
-
-func (d *askDlg) editor() *editor { return d.ed }
-func (d *askDlg) release()        { d.locks.Release() }
 
 // hostLines 는 hostname 을 중간에서 끊지 않고 w 칸에 맞춰 줄로 나눈다.
 func hostLines(hosts []string, w int) []string {
@@ -375,91 +479,6 @@ func hostLines(hosts []string, w int) []string {
 		}
 	}
 	return out
-}
-
-func askTitle(n int) string {
-	return fmt.Sprintf("서비스 가동 요청 코멘트 · 인시던트 대기 %d대", n)
-}
-
-func (d *askDlg) print(u *ui) {
-	u.copyText("ask", askTitle(len(d.hosts)), nil, d.comment, nil)
-}
-
-func (d *askDlg) draw(u *ui, c *canvas) {
-	dlgTitle(c, askTitle(len(d.hosts)))
-	// 저장 대상은 모두 볼 수 있어야 한다. 넘치면 PgUp/PgDn 으로 넘긴다
-	to := hostLines(d.hosts, c.w-4)
-	n := min(len(to), 4)
-	d.top = max(0, min(d.top, len(to)-n))
-	head := fmt.Sprintf("저장 대상 %d대", len(d.hosts))
-	if len(to) > n {
-		head += fmt.Sprintf(" · %d-%d / %d줄 (PgUp PgDn)", d.top+1, d.top+n, len(to))
-	}
-	c.put(2, 2, head, cYellow)
-	for i, l := range to[d.top : d.top+n] {
-		c.put(2, 3+i, l, cWhite)
-	}
-	from := 4 + n
-	lines := wrap(d.comment, c.w-4)
-	if room := c.h - 15 - n; len(lines) > room {
-		lines = append(lines[:room-1:room-1], fmt.Sprintf("... 외 %d줄 (Ctrl+P 로 전체 출력)", len(lines)-room+1))
-	}
-	for i, l := range lines {
-		c.put(2, from+i, l, cFg)
-	}
-	y := from + 1 + len(lines)
-	c.put(2, y, "인시던트를 만든 뒤 입력하세요. 이관 일자는 오늘입니다.", cFg)
-	c.put(2, y+2, "인시던트명 또는 메일 제목", cDim)
-	d.ed.draw(u, c, 28, y+2, 74, 1)
-	c.put(2, y+4, fmt.Sprintf("Enter 위 %d대에 저장 · Ctrl+P 코멘트 다시 출력(복사용) · Esc 나중에 진행", len(d.hosts)), cDim)
-	c.put(2, y+6, cut(d.err, c.w-4), cYellow)
-	u.drawDlgMsg(c)
-}
-
-func (d *askDlg) key(u *ui, ev *tcell.EventKey) {
-	switch ev.Key() {
-	case tcell.KeyEscape:
-		u.closeDlg()
-	case tcell.KeyPgUp:
-		d.top -= 4
-	case tcell.KeyPgDn:
-		d.top += 4
-	case tcell.KeyCtrlP:
-		d.print(u)
-	case tcell.KeyEnter:
-		d.save(u)
-	default:
-		if d.ed.key(ev) {
-			d.err, d.empty = "", false
-		}
-	}
-}
-
-func (d *askDlg) save(u *ui) {
-	name := strings.TrimSpace(d.ed.text())
-	switch {
-	case name == "취소": // Record 에서 '취소' 는 확인 완료를 되돌리는 말이다
-		d.err = "'취소' 는 인시던트명으로 쓸 수 없습니다. 그만두려면 Esc 를 누르세요"
-		return
-	case name == "" && !d.empty:
-		d.empty = true
-		d.err = "인시던트명이 비어 있습니다. Enter 를 한 번 더 누르면 완료(기록필요)로 저장합니다"
-		return
-	}
-	var list []Entry
-	for i, h := range d.hosts {
-		list = append(list, Entry{i + 1, h, name})
-	}
-	res, err := u.e.Record(d.locks, list)
-	if err != nil {
-		d.err = "저장하지 못했습니다: " + err.Error()
-		return
-	}
-	u.closeDlg()
-	u.msg = fmt.Sprintf("%d대에 이관 기록을 저장했습니다", len(res.Saved))
-	if len(res.Saved) != len(list) {
-		u.dlg = &textDlg{title: "이관 기록 결과", body: strings.Join(res.Text(u.snap), "\n"), buttons: []button{closeButton}}
-	}
 }
 
 // ---- 이관 완료 기록
@@ -518,8 +537,8 @@ func (d *recordDlg) draw(u *ui, c *canvas) {
 	}
 	dlgTitle(c, "이관 완료 기록")
 	c.put(2, 3, "한 줄에 \"hostname 인시던트명\". 이관 일자는 오늘("+u.snap.Today+")로 기록합니다. 엑셀에서 두 칸을 복사해 붙여넣어도 됩니다.", cFg)
-	c.put(2, 4, "인시던트명이 없으면 완료(기록필요), \"hostname 취소\" 는 이관 기록(없으면 확인 완료) 취소입니다.", cFg)
-	h := c.h - 19
+	c.put(2, 4, "인시던트명은 생략할 수 있으며, \"hostname 취소\" 는 이관 기록을 취소합니다.", cFg)
+	h := max(4, c.h-19)
 	d.ed.draw(u, c, 2, 6, c.w-4, h)
 	y := 7 + h
 	if len(d.ed.lines) == 1 && len(d.ed.lines[0]) == 0 {

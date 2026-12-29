@@ -52,23 +52,46 @@ func TestMouseTabsDatesVendors(t *testing.T) {
 			t.Fatal(c.label, x.u.tab)
 		}
 	}
-	x.click("2026-12-12", 0, 14)
+	x.click("2026-12-12", 0, 12)
 	if x.u.filter != "2026-12-12" {
 		t.Fatal("일자 줄:", x.u.filter)
 	}
-	x.click("] ▶", 48, 13)
+	x.click("]▶", 48, 11)
 	if x.u.filter != "2026-12-19" {
 		t.Fatal("▶:", x.u.filter)
 	}
-	x.click("◀ [", 48, 13)
-	x.click("◀ [", 48, 13)
+	x.click("◀[", 48, 11)
+	x.click("◀[", 48, 11)
 	if x.u.filter != "2026-12-05" {
 		t.Fatal("◀:", x.u.filter)
 	}
-	px, py := x.find("] ▶", 48, 13)
-	x.clickAt(px+2, py) // ▶ 글자
+	px, py := x.find("]▶", 48, 11)
+	x.clickAt(px+1, py) // ▶ 글자
 	if x.u.filter != "2026-12-12" {
 		t.Fatal("▶ 글자:", x.u.filter)
+	}
+	// 상태별 대수 행 클릭 필터 (재클릭 해제)
+	x.u.filter = ""
+	x.u.recalc()
+	x.u.draw()
+	x.click("HW장애(오늘가능)", 0, 1)
+	if x.u.exactStatus != TodayReady || len(x.u.vis) != 1 || x.u.vis[0].Host != "db-a02" {
+		t.Fatalf("상태 행 클릭: exact=%s vis=%v", x.u.exactStatus, x.u.vis)
+	}
+	x.click("HW장애(오늘가능)", 0, 1)
+	if x.u.exactStatus != "" {
+		t.Fatalf("상태 행 재클릭 해제 실패: %s", x.u.exactStatus)
+	}
+	// 달력 서비스일(2026-12-05 = 5) 및 이관일(2026-12-23 = •) 클릭 필터
+	dx, dy := x.find(" 5", 84, 2)
+	x.clickAt(dx, dy)
+	if x.u.filter != "2026-12-05" {
+		t.Fatalf("달력 서비스일 클릭 실패: %q\n%s", x.u.filter, x.dump())
+	}
+	hx, hy := x.find("•", 84, 2)
+	x.clickAt(hx, hy)
+	if x.u.handoverFilter == "" || x.u.filter != "" {
+		t.Fatalf("달력 이관일(•) 클릭 실패: handover=%q date=%q\n%s", x.u.handoverFilter, x.u.filter, x.dump())
 	}
 }
 
@@ -76,32 +99,32 @@ func TestMouseRows(t *testing.T) {
 	v := mockEnv(t)
 	x := newTester(t, v.e, 120, 42)
 	// 1번 화면은 목록이 낮아서 위쪽 줄을 누른다
-	x.click("■ app-a03", 0, 28)
+	x.click("■ app-a03", 0, 27)
 	if x.u.selHost != "app-a03" || x.u.dlg != nil {
 		t.Fatal("1번 화면:", x.u.selHost)
 	}
 	x.press("2")
-	x.click("■ web-b02", 0, 2)
+	x.click("■ web-b02", 0, 3)
 	if x.u.selHost != "web-b02" || x.u.dlg != nil {
 		t.Fatal("2번 화면:", x.u.selHost)
 	}
 	v.now = v.now.Add(time.Second)
 	// 느린 두 번, 다른 줄을 빠르게 두 번은 Enter 가 아니다
-	x.click("■ web-b02", 0, 2)
+	x.click("■ web-b02", 0, 3)
 	v.now = v.now.Add(time.Second)
-	x.click("■ web-b02", 0, 2)
-	x.click("■ app-b01", 0, 2)
+	x.click("■ web-b02", 0, 3)
+	x.click("■ app-b01", 0, 3)
 	if x.u.dlg != nil || x.u.selHost != "app-b01" || len(x.copies) != 0 {
 		t.Fatal("Enter 가 실행됨", x.u.selHost)
 	}
 	// 키를 누른 뒤의 누름은 두 번 누름이 아니다
 	x.press(tcell.KeyUp)
-	x.click("■ app-b01", 0, 2)
+	x.click("■ app-b01", 0, 3)
 	if x.u.dlg != nil {
 		t.Fatal("키 뒤의 누름이 Enter")
 	}
-	x.click("■ app-b01", 0, 2)
-	x.has("엔지니어 확인")
+	x.click("■ app-b01", 0, 3)
+	x.has("이관 완료 기록")
 	// 대화 화면에서는 아무것도 하지 않는다
 	sel := x.u.selHost
 	x.mouseEv(10, 10, tcell.WheelDown)
@@ -118,8 +141,8 @@ func TestMouseRows(t *testing.T) {
 func TestMouseHeldAndCopyScreen(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
 	x.press("2")
-	ax, ay := x.find("■ web-b02", 0, 2)
-	bx, by := x.find("■ app-b01", 0, 2)
+	ax, ay := x.find("■ web-b02", 0, 3)
+	bx, by := x.find("■ app-b01", 0, 3)
 	x.mouseEv(ax, ay, tcell.Button1)
 	x.mouseEv(bx, by, tcell.Button1) // 누른 채
 	if x.u.selHost != "web-b02" {
@@ -138,8 +161,8 @@ func TestMouseHeldAndCopyScreen(t *testing.T) {
 	x.press(tcell.KeyHome)
 	kx, ky := x.find("s 요약", 0, 41)
 	x.mouseEv(kx, ky, tcell.Button1)
-	if len(x.copies) != 1 {
-		t.Fatal("요약 복사 화면 없음")
+	if len(x.copies) != 1 || !x.u.drainEvents {
+		t.Fatal("요약 복사 화면 또는 drainEvents 누락")
 	}
 	x.mouseEv(bx, by, tcell.Button1)
 	if x.u.selHost != "app-b01" {
@@ -150,8 +173,8 @@ func TestMouseHeldAndCopyScreen(t *testing.T) {
 func TestMouseDoubleClickDone(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
 	x.press("2")
-	x.click("■ web-b01", 0, 2)
-	x.click("■ web-b01", 0, 2)
+	x.click("■ web-b01", 0, 3)
+	x.click("■ web-b01", 0, 3)
 	if len(x.copies) != 1 || !strings.Contains(x.copies[0], "EDM") {
 		t.Log(x.u.selHost, x.u.sel, x.u.msg, x.u.dlg, "\n"+x.dump())
 		t.Fatal(x.copies)
@@ -188,8 +211,7 @@ func TestMouseScrolledList(t *testing.T) {
 	if x.u.selHost != name || x.u.mouse.last != "" {
 		t.Fatal("두 번 누름이 같은 서버에 닿지 않음", name, x.u.selHost)
 	}
-	x.press(tcell.KeyEscape) // 두 번 누름이 연 대화 화면이 있으면 닫는다
-	// 갱신으로 목록이 어디에 있든 마우스로 고른 서버는 보여야 한다
+	x.press(tcell.KeyEscape)
 	x.u.dlg, x.u.mouse.clicked = nil, true
 	x.u.selHost = name
 	x.u.recalc()
@@ -238,7 +260,7 @@ func TestMouseKeyBar(t *testing.T) {
 		label string
 		ok    func(x *tester) bool
 	}{
-		{"↓ 선택", func(x *tester) bool { return x.u.sel == 0 }}, // ↓ 한 번 누른 뒤 ↑ 위치 확인은 아래에서
+		{"↓ 선택", func(x *tester) bool { return x.u.sel == 0 }},
 		{"Enter 다음", func(x *tester) bool { return x.u.dlg != nil || x.u.msg != "" || len(x.copies) == 1 }},
 		{"i 이관", func(x *tester) bool { _, ok := x.u.dlg.(*recordDlg); return ok }},
 		{"c 요청", func(x *tester) bool { return len(x.copies) == 1 }},
@@ -248,12 +270,11 @@ func TestMouseKeyBar(t *testing.T) {
 		}},
 		{"[ 이전", func(x *tester) bool { return x.u.filter == "2026-12-28" }},
 		{"] 다음", func(x *tester) bool { return x.u.filter == "2026-12-05" }},
-		{"f 필터", func(x *tester) bool { return x.u.statusFilter == "fault" }},
-		{"/ 검색", func(x *tester) bool { _, ok := x.u.dlg.(*filterDlg); return ok }},
+		{"f 필터", func(x *tester) bool { return x.u.filterMode }},
+		{"/ 검색", func(x *tester) bool { return x.u.searchFocus }},
 		{"r 새로고침", func(x *tester) bool { ok := x.u.job != nil; x.job(); return ok }},
+		{"p 진행", func(x *tester) bool { _, ok := x.u.dlg.(*progressDlg); return ok }},
 		{"m 메모", func(x *tester) bool { _, ok := x.u.dlg.(*memoDlg); return ok }},
-		{"h 숨김", func(x *tester) bool { return x.u.hideDone }},
-		{"b 반원", func(x *tester) bool { return x.u.block }},
 		{"q 종료", func(x *tester) bool { return x.u.quit }},
 	} {
 		x := newTester(t, mockEnv(t).e, 120, 42)
@@ -273,9 +294,9 @@ func TestMouseKeyBar(t *testing.T) {
 }
 
 func TestMouseSmallTerminal(t *testing.T) {
-	x := newTester(t, mockEnv(t).e, 100, 30)
-	for y := range 30 {
-		for px := 0; px < 100; px += 2 {
+	x := newTester(t, mockEnv(t).e, 95, 25)
+	for y := range 25 {
+		for px := 0; px < 95; px += 2 {
 			x.clickAt(px, y)
 		}
 	}
@@ -288,7 +309,6 @@ func TestMouseSmallTerminal(t *testing.T) {
 func TestSummary(t *testing.T) {
 	v := mockEnv(t)
 	x := newTester(t, v.e, 120, 42)
-	// 다른 사용자가 점검 중이고 서버를 고치는 중이어도 된다
 	b := v.open("userB")
 	cl, err := b.LockCheck()
 	must(t, err)
@@ -304,18 +324,16 @@ func TestSummary(t *testing.T) {
 	got := x.u.snap.Summary(v.now)
 	t.Log("\n" + got)
 	want := `서버 이관 현황 (2026-12-26 08:12)
-전체 21대 · HW장애 11대 · 접속불가 0대 · 서비스 전 3대
+전체 21대 · HW장애 11대 · 서비스 전 3대
 
 [상태별]
 HW장애(불가) 7대
+HW장애(오늘가능) 1대
 HW장애(가능) 3대
-인시던트 대기 1대
-접속불가 0대
 전 접속불가 1대
 전 접속가능 2대
 VM(점검제외) 0대
-완료(기록필요) 1대
-완료 6대
+완료 7대
 HT 불일치 1대
 
 [서비스 일자별 완료/전체]
@@ -351,11 +369,18 @@ HT 불일치 1대
 }
 
 func TestKeyBarFits(t *testing.T) {
-	x := newTester(t, mockEnv(t).e, 120, 42)
-	d := strings.Split(strings.TrimRight(x.dump(), "\n"), "\n")
-	last := d[len(d)-1]
-	t.Log("\n" + last)
-	if !strings.Contains(last, "s 요약") || !strings.HasSuffix(last, "q 종료") {
-		t.Fatal(last)
+	for _, size := range [][2]int{{96, 26}, {120, 42}} {
+		x := newTester(t, mockEnv(t).e, size[0], size[1])
+		d := strings.Split(strings.TrimRight(x.dump(), "\n"), "\n")
+		last := d[len(d)-1]
+		if !strings.Contains(last, "p") || !strings.HasSuffix(last, "종료") || width(last) > size[0] {
+			t.Fatalf("%v keybar invalid (%d): %q", size, width(last), last)
+		}
+		x.press("f")
+		d = strings.Split(strings.TrimRight(x.dump(), "\n"), "\n")
+		last = d[len(d)-1]
+		if !strings.Contains(last, "[필터]") || !strings.Contains(last, "Esc 복귀") || width(last) > size[0] {
+			t.Fatalf("%v filter bar invalid (%d): %q", size, width(last), last)
+		}
 	}
 }

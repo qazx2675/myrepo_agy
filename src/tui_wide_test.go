@@ -10,21 +10,20 @@ import (
 )
 
 func TestWideScreen(t *testing.T) {
-	for _, size := range [][2]int{{120, 42}, {121, 43}, {160, 50}, {237, 63}, {320, 90}} {
+	for _, size := range [][2]int{{96, 26}, {120, 42}, {121, 43}, {160, 50}, {237, 63}, {320, 90}} {
 		w, h := size[0], size[1]
 		t.Run(fmt.Sprintf("%dx%d", w, h), func(t *testing.T) {
 			x := newTester(t, mockEnv(t).e, w, h)
 			for tab := 1; tab <= 3; tab++ {
 				x.event(tcell.NewEventKey(tcell.KeyRune, rune('0'+tab), 0))
 				lines := strings.Split(x.dump(), "\n")
-				// 윗줄 상자의 오른쪽 모서리가 창 끝에 있다
 				top := []rune(strings.TrimRight(lines[1], " "))
 				if width(string(top)) != w {
 					t.Errorf("%d번 화면: 오른쪽 끝이 %d칸, 창은 %d칸\n%s", tab, width(string(top)), w, lines[1])
 				}
 				for i, l := range lines {
 					if width(strings.TrimRight(l, " ")) > w {
-						t.Errorf("%d번 화면 %d번째 줄이 창을 넘음", tab, i)
+						t.Errorf("%d번 화면 %d번째 줄이 창을 넘음 (%d>%d): %q", tab, i, width(strings.TrimRight(l, " ")), w, l)
 					}
 				}
 				if t.Failed() {
@@ -39,18 +38,18 @@ func TestWideScreen(t *testing.T) {
 // 넓은 창에서도 누르는 자리가 그려진 자리를 따라간다.
 func TestWideMouse(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 180, 56)
-	x.click("2026-12-12", 0, 14)
+	x.click("2026-12-12", 0, 12)
 	if x.u.filter != "2026-12-12" {
 		t.Fatal("일자 줄:", x.u.filter)
 	}
-	_, py := x.find("2026-12-19", 0, 14)
+	_, py := x.find("2026-12-19", 0, 12)
 	x.clickAt(60, py) // 120칸에서는 벤더 패널이던 자리
 	if x.u.filter != "2026-12-19" {
 		t.Fatal("일자 줄 오른쪽이 눌리지 않음:", x.u.filter)
 	}
 	x.u.filter = ""
 	x.event(tcell.NewEventResize(180, 56))
-	x.click("] ▶", 60, 13)
+	x.click("]▶", 60, 12)
 	if x.u.filter == "" {
 		t.Fatal("▶ 가 눌리지 않음\n" + x.dump())
 	}
@@ -63,7 +62,7 @@ func TestWideMouse(t *testing.T) {
 // 떠 있는 화면의 창 크기를 바꿔도 따라가고, 세로도 크면 반원이 커진다.
 func TestResizeLive(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
-	arc := func() (cols int) { // 반원이 차지하는 가로 칸 수
+	arc := func() (cols int) {
 		lo, hi := 1<<20, 0
 		for _, l := range strings.Split(x.dump(), "\n") {
 			col := 0
@@ -84,17 +83,17 @@ func TestResizeLive(t *testing.T) {
 		if right() != size[0] {
 			t.Fatalf("%v: 오른쪽 끝 %d\n%s", size, right(), x.dump())
 		}
-		if big := size[0] > 120; big != (arc() > small+10) {
+		if big := size[0] > 120; big != (arc() > small+8) {
 			t.Fatalf("%v: 반원 %d칸, 처음 %d칸\n%s", size, arc(), small, x.dump())
 		}
 	}
 }
 
-// 낮은 창에서는 줄을 줄여 다 보인다. 상자 밖으로 넘치지 않아야 한다.
+// 낮은 창·좁은 창(96x26)에서는 줄과 열을 줄여 다 보인다. 상자 밖으로 넘치지 않아야 한다.
 func TestLowScreen(t *testing.T) {
-	x := newTester(t, mockEnv(t).e, 120, 29)
-	x.has("터미널이 작습니다", "필요 120x30")
-	for _, size := range [][2]int{{120, 30}, {120, 41}, {189, 41}, {189, 30}, {189, 36}, {120, 42}, {120, 30}} {
+	x := newTester(t, mockEnv(t).e, 95, 25)
+	x.has("터미널이 작습니다", "필요 96x26")
+	for _, size := range [][2]int{{96, 26}, {120, 30}, {120, 41}, {189, 41}, {189, 30}, {189, 36}, {120, 42}, {96, 26}} {
 		w, h := size[0], size[1]
 		x.scr.SetSize(w, h)
 		x.event(tcell.NewEventResize(w, h))
@@ -129,7 +128,7 @@ func TestLowMouse(t *testing.T) {
 		t.Fatalf("%q 없음\n%s", s, x.dump())
 		return 0, 0
 	}
-	px, py := row("2026-12-19", 13)
+	px, py := row("2026-12-19", 12)
 	x.clickAt(px, py)
 	if x.u.filter != "2026-12-19" {
 		t.Fatalf("일자 줄 누르기: %q", x.u.filter)

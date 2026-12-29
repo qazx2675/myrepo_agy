@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -75,16 +76,22 @@ func openAt(cfg Config, now func() time.Time) (*Engine, error) {
 func (e *Engine) today() string { return e.now().In(kst).Format("2006-01-02") }
 func (e *Engine) stamp() string { return e.now().In(kst).Format("01-02 15:04") }
 
+type listCleanup struct {
+	deduped []string
+	cleaned string
+}
+
 // loadList 는 목록 파일을 읽는다. 오류가 있으면 이전 목록(없으면 state 에 저장된 목록)을 유지한다.
-func (e *Engine) loadList(st *State) ([]Row, bool) {
+func (e *Engine) loadList(st *State) ([]Row, *listCleanup, bool) {
 	s := stampOf(e.Cfg.List)
 	b, err := os.ReadFile(e.Cfg.List)
-	var rows []Row
-	var errs []string
+	var rows, errs = []Row(nil), []string(nil)
+	var deduped []string
+	var cleaned string
 	if err != nil {
 		errs = []string{"목록 파일을 읽을 수 없습니다: " + e.Cfg.List}
 	} else {
-		rows, errs = ParseList(string(b))
+		rows, deduped, cleaned, errs = ParseListDedup(string(b))
 	}
 	if !slices.Equal(errs, e.listErrs) {
 		e.rev++
@@ -95,7 +102,7 @@ func (e *Engine) loadList(st *State) ([]Row, bool) {
 			e.rows = st.Rows
 			e.rev++
 		}
-		return nil, false
+		return nil, nil, false
 	}
 	if !slices.Equal(rows, e.rows) {
 		if e.rows != nil {
@@ -108,7 +115,28 @@ func (e *Engine) loadList(st *State) ([]Row, bool) {
 		e.rows = rows
 		e.rev++
 	}
-	return rows, true
+	var cl *listCleanup
+	if len(deduped) > 0 && cleaned != "" {
+		cl = &listCleanup{deduped: deduped, cleaned: cleaned}
+	}
+	return rows, cl, true
+}
+
+// applyListCleanup 은 중복 행을 제거한 목록을 원본 파일(심볼릭 링크 대상 포함)에 원자적으로 덮어쓴다.
+func (e *Engine) applyListCleanup(cleaned string) error {
+	target := e.Cfg.List
+	if rp, err := filepath.EvalSymlinks(target); err == nil {
+		target = rp
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(target); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	if err := writeAtomic(target, []byte(cleaned), mode); err != nil {
+		return err
+	}
+	e.listStamp = stampOf(e.Cfg.List)
+	return nil
 }
 
 // ListChange 는 목록 파일이 바뀌어 다시 읽은 결과다.

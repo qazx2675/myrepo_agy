@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/gdamore/tcell/v2"
 )
 
 // 목록에 오류가 있으면 이전 목록을 점검하지 않는다.
@@ -37,30 +35,40 @@ func TestCheckStopsOnListError(t *testing.T) {
 	}
 }
 
-// 서비스일자를 고른 상태의 Enter 는 그 일자의 대기 서버에만 저장한다.
-func TestAskOnlyVisible(t *testing.T) {
+// servers.txt 에 중복 hostname 이 있으면 하단 최신 행만 남기고 파일을 원자적으로 정리한다.
+func TestDedupFileSync(t *testing.T) {
 	v := newEnv(t)
-	v.now = t0.AddDate(0, 0, 30)
-	v.write("up.txt", "web1\nweb2\ndb1\n")
-	runCheck(t, v.e)
-	for _, n := range []string{"web1", "web2", "db1"} {
-		l, err := v.e.LockHosts(n)
-		must(t, err)
-		must(t, v.e.ConfirmEngineer(l, n))
-		l.Release()
+	dup := testList + "2026-12-12\t2026005\tDELL\tweb1\tweb\tA사업부\tOFF\tN\t하단최신행\n"
+	target := filepath.Join(v.dir, "real_servers.txt")
+	link := filepath.Join(v.dir, "servers.txt")
+	must(t, os.Remove(link))
+	must(t, os.WriteFile(target, []byte(dup), 0o640))
+	must(t, os.Symlink(target, link))
+
+	v.e.Refresh()
+	h := host(t, v.e, "web1")
+	if h.Note != "하단최신행" || h.HT != "OFF" {
+		t.Fatalf("latest row not applied: %+v", h.Row)
 	}
-	x := newTester(t, v.e, 120, 30)
-	x.u.setFilter("2026-12-12")
-	x.u.draw()
-	x.sel("web1")
-	x.press(tcell.KeyEnter)
-	x.job()
-	x.has("저장 대상 2대", "web1, web2")
-	x.press("INC-1", tcell.KeyEnter)
-	for n, want := range map[string]string{"web1": "INC-1", "web2": "INC-1", "db1": ""} {
-		if h := host(t, v.e, n); h.Inc != want {
-			t.Fatal(n, h.Inc)
+	fi, err := os.Lstat(link)
+	must(t, err)
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("symlink was replaced by regular file")
+	}
+	cleaned, err := os.ReadFile(target)
+	must(t, err)
+	if strings.Count(string(cleaned), "\tweb1\t") != 1 || !strings.Contains(string(cleaned), "하단최신행") {
+		t.Fatalf("file not deduplicated:\n%s", cleaned)
+	}
+	log := v.e.Snapshot().Log
+	found := false
+	for _, l := range log {
+		if strings.Contains(l, "[목록] 중복 호스트 1건 정리 · 최신(하단) 행 유지 (web1)") {
+			found = true
 		}
+	}
+	if !found {
+		t.Fatalf("missing dedup log: %v", log)
 	}
 }
 
@@ -85,22 +93,4 @@ func TestRemoteCmdNoShAssign(t *testing.T) {
 	if !strings.Contains(remoteCmd, "; env LC_ALL=C LANG=C lscpu") {
 		t.Fatal(remoteCmd)
 	}
-}
-
-// 대상이 많고 코멘트가 길어도 가장 낮은 창에서 죽지 않고, 대상을 끝까지 볼 수 있다.
-func TestAskManyTargets(t *testing.T) {
-	v := newEnv(t)
-	x := newTester(t, v.e, 120, 30)
-	var hosts []string
-	for i := range 60 {
-		hosts = append(hosts, fmt.Sprintf("very-long-server-name-%03d", i))
-	}
-	x.u.dlg = &askDlg{hosts: hosts, comment: strings.Repeat("코멘트 줄\n", 20), ed: newEditor("", false)}
-	x.u.draw()
-	x.has("저장 대상 60대", "(PgUp PgDn)", hosts[0], "인시던트명 또는 메일 제목", "Enter 위 60대에 저장")
-	for range 10 {
-		x.press(tcell.KeyPgDn)
-	}
-	x.has(hosts[59])
-	t.Log("\n" + x.dump())
 }

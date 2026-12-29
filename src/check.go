@@ -74,6 +74,7 @@ type lineSink struct {
 	want    map[string]bool
 	marked  map[string]bool
 	threads map[string]int
+	onMark  func(host string)
 }
 
 func (s *lineSink) Write(p []byte) (int, error) {
@@ -96,7 +97,12 @@ func (s *lineSink) line(l string) {
 	}
 	text = strings.TrimSpace(text)
 	if text == marker {
-		s.marked[host] = true
+		if !s.marked[host] {
+			s.marked[host] = true
+			if s.onMark != nil {
+				s.onMark(host)
+			}
+		}
 		return
 	}
 	for _, key := range []string{threadKey, threadKeyKor} {
@@ -111,6 +117,10 @@ func (s *lineSink) line(l string) {
 
 // gossh 는 hosts 를 한 번에 조사한다. 오류면 어떤 상태도 바꾸면 안 된다.
 func (e *Engine) gossh(ctx context.Context, hosts []string) (probe, error) {
+	return e.gosshWithProgress(ctx, hosts, nil)
+}
+
+func (e *Engine) gosshWithProgress(ctx context.Context, hosts []string, onProgress func(done, total int, host string)) (probe, error) {
 	// 점검 잠금을 가진 상태라서 남아 있는 run-* 는 죽은 실행의 것이다
 	old, _ := filepath.Glob(filepath.Join(e.Cfg.tmpDir(), "run-*"))
 	for _, d := range old {
@@ -139,7 +149,18 @@ func (e *Engine) gossh(ctx context.Context, hosts []string) (probe, error) {
 	}
 	args = append(args, remoteCmd)
 
-	sink := &lineSink{want: map[string]bool{}, marked: map[string]bool{}, threads: map[string]int{}}
+	done, total := 0, len(hosts)
+	sink := &lineSink{
+		want:    map[string]bool{},
+		marked:  map[string]bool{},
+		threads: map[string]int{},
+		onMark: func(host string) {
+			done++
+			if onProgress != nil {
+				onProgress(done, total, host)
+			}
+		},
+	}
 	for _, h := range hosts {
 		sink.want[h] = true
 	}
@@ -195,6 +216,7 @@ func (e *Engine) gossh(ctx context.Context, hosts []string) (probe, error) {
 // CheckReport 는 '점검 결과 · 이전 점검과 달라진 것' 이다.
 type CheckReport struct {
 	Target, OK, Same int
+	FaultOnly        bool
 	On, Off          []string // "host  (일자, 서비스 전|HW장애)"
 	Unknown          int      // 확인하지 못한 서버 (상태 유지)
 	Why              string   // 확인하지 못한 이유: 시간 제한, 점프 서버 접속 실패 ...
@@ -238,7 +260,11 @@ func (r CheckReport) Text() string {
 	if r.Err != nil {
 		return strings.Join(append([]string{"점검 실패: " + r.Err.Error() + " (상태는 바꾸지 않았습니다)"}, r.Warn...), "\n")
 	}
-	out := []string{fmt.Sprintf("대상 %d대 (VM 제외 전체) · 접속 %d대", r.Target, r.OK)}
+	scope := "미투입·비VM"
+	if r.FaultOnly {
+		scope = "HW장애"
+	}
+	out := []string{fmt.Sprintf("대상 %d대 (%s) · 접속 %d대", r.Target, scope, r.OK)}
 	if r.Why != "" {
 		out = append(out, r.Why, fmt.Sprintf("결과가 없는 %d대는 확인하지 못해 이전 상태를 유지합니다", r.Unknown))
 	}
@@ -254,9 +280,13 @@ func (r CheckReport) Text() string {
 	return strings.Join(append(out, fmt.Sprintf("변화 없음 %d대", r.Same)), "\n")
 }
 
-// RunCheck 는 점검 대상 전체를 한 번 점검하고 l 을 푼다. 오래 걸리므로 화면은 goroutine 에서 부른다.
-// kind 는 "자동"(check 명령) 또는 "수동"(화면 r).
-func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep CheckReport) {
+// RunCheck 는 점검 대상 전체(미투입·비VM)를 한 번 점검하고 l 을 푼다.
+func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) CheckReport {
+	return e.RunCheckMode(ctx, l, kind, false, nil)
+}
+
+// RunCheckMode 는 점검 대상을 고르고(faultOnly 면 HW장애만) 진행 콜백을 호출하며 점검한다. l 을 푼다.
+func (e *Engine) RunCheckMode(ctx context.Context, l *CheckLock, kind string, faultOnly bool, onProgress func(done, total int, host string)) (rep CheckReport) {
 	defer l.Release()
 	start := e.now()
 	defer func() {
@@ -285,14 +315,18 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 		rep.Err = errors.New("목록에 서버가 없습니다")
 		return rep
 	}
+	targets := s.Targets()
+	if faultOnly {
+		targets = s.FaultTargets()
+	}
 	var names []string
-	for _, h := range s.Targets() {
+	for _, h := range targets {
 		names = append(names, h.Host)
 	}
 	p := probe{ok: map[string]string{}}
 	if len(names) > 0 {
 		var err error
-		if p, err = e.gossh(ctx, names); err != nil {
+		if p, err = e.gosshWithProgress(ctx, names, onProgress); err != nil {
 			rep.Err = err
 			return rep
 		}
@@ -300,29 +334,44 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 
 	// 점검하는 동안 사용자가 바꾼 값은 건드리지 않도록, 새로 읽은 상태에 접속 결과만 적용한다
 	err := e.apply(func(st *State) error {
-		rep = CheckReport{Why: p.why}
+		rep = CheckReport{FaultOnly: faultOnly, Why: p.why}
 		if p.warn != "" {
 			rep.Warn = []string{p.warn}
 		}
 		today, at := e.today(), e.stamp()
 		for _, name := range names {
 			rec, ok := inList(st, name)
-			if !ok || rec.Info.VM {
+			if !ok || rec.Info.VM || rec.Info.YN == "Y" || rec.IDate != "" {
+				continue
+			}
+			if faultOnly && days(today, rec.Info.Date) < 1 {
 				continue
 			}
 			rep.Target++
 			ht, up := p.ok[name]
-			was := rec.Reach
+			wasChecked, was := rec.Checked, rec.Reach
+			if up || !p.partial {
+				if rec.LastDay != "" && rec.LastDay != today {
+					rec.PrevDay, rec.PrevReach = rec.LastDay, rec.Reach
+				}
+				rec.LastDay = today
+			}
 			switch {
 			case up:
 				rec.Reach, rec.Checked, rec.SeenAt = true, true, at
 				if ht != "?" || rec.HTReal == "" { // Thread 줄이 없으면 알고 있던 HT 를 유지한다
 					rec.HTReal = ht
 				}
+				if (rec.PrevDay != "" && rec.PrevDay != today && !rec.PrevReach) || (wasChecked && !was) {
+					rec.RecoveredOn = today
+				}
 			case p.partial:
 				rep.Unknown++
 			default:
 				rec.Reach, rec.Checked = false, true
+				if rec.RecoveredOn == today {
+					rec.RecoveredOn = ""
+				}
 			}
 			if rec.Reach {
 				rep.OK++
@@ -332,10 +381,7 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 				continue
 			}
 			why := "HW장애"
-			switch {
-			case rec.Info.YN == "Y" || rec.IDate != "":
-				why = "투입완료"
-			case days(today, rec.Info.Date) < 1:
+			if days(today, rec.Info.Date) < 1 {
 				why = "서비스 전"
 			}
 			item := fmt.Sprintf("%s  (%s, %s)", name, rec.Info.Date, why)
@@ -347,8 +393,27 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 				e.hist(st, name, "접속 끊김")
 			}
 		}
+		faultN := 0
+		var todayReadyHosts []string
+		for _, r := range st.Rows {
+			rec := st.Hosts[r.Host]
+			if rec == nil {
+				continue
+			}
+			sv := statusOf(r, rec.HostData, today)
+			if (Host{Status: sv}).Fault() {
+				faultN++
+			}
+			if sv == TodayReady {
+				todayReadyHosts = append(todayReadyHosts, r.Host)
+			}
+		}
+		suffix := ""
+		if len(todayReadyHosts) > 0 {
+			suffix = " (" + strings.Join(todayReadyHosts, ", ") + ")"
+		}
 		st.LastCheck = &LastCheck{at, rep.Target, rep.OK}
-		st.Log = append(st.Log, fmt.Sprintf("%s %s 점검: 대상 %d대, 접속 %d대", at, kind, rep.Target, rep.OK))
+		st.Log = append(st.Log, fmt.Sprintf("%s [점검] 접속 %d/%d대 · HW장애 %d대 · 오늘가능 %d대%s", at, rep.OK, rep.Target, faultN, len(todayReadyHosts), suffix))
 		return nil
 	})
 	if err != nil {
@@ -402,15 +467,20 @@ func (r HTReport) Message() string {
 // RunHT 는 hosts 의 HT 를 조사해 저장하고, 모두 목록과 같으면 가동 요청 코멘트를 만든다. l 을 푼다.
 // 접속 상태는 바꾸지 않는다.
 func (e *Engine) RunHT(ctx context.Context, l *CheckLock, hosts []string) HTReport {
-	return e.runHT(ctx, l, hosts, false)
+	return e.runHT(ctx, l, hosts, false, nil)
 }
 
 // RunRecordHT 는 이관 기록 뒤의 RunHT 다. 그 사이 기록이 취소된 서버는 빼고 Skip 에 남긴다.
 func (e *Engine) RunRecordHT(ctx context.Context, l *CheckLock, hosts []string) HTReport {
-	return e.runHT(ctx, l, hosts, true)
+	return e.runHT(ctx, l, hosts, true, nil)
 }
 
-func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, recorded bool) (rep HTReport) {
+// RunRecordHTWithProgress 는 진행 콜백을 받으며 이관 기록 뒤 HT 를 조사한다.
+func (e *Engine) RunRecordHTWithProgress(ctx context.Context, l *CheckLock, hosts []string, onProgress func(done, total int, host string)) HTReport {
+	return e.runHT(ctx, l, hosts, true, onProgress)
+}
+
+func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, recorded bool, onProgress func(done, total int, host string)) (rep HTReport) {
 	defer l.Release()
 	s := e.read()
 	var names, skip, vmSkip []string
@@ -433,7 +503,7 @@ func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, record
 		rep.Err = errors.New("대상 서버가 없습니다")
 		return rep
 	}
-	p, err := e.gossh(ctx, names)
+	p, err := e.gosshWithProgress(ctx, names, onProgress)
 	if err != nil {
 		rep.Err = err
 		return rep

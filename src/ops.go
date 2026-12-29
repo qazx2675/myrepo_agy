@@ -31,26 +31,30 @@ func (e *Engine) SetMemo(l *HostLocks, host, memo string) error {
 			return fmt.Errorf("목록에 없는 hostname 입니다: %s", host)
 		}
 		rec.Memo = strings.TrimSpace(memo)
-		e.act(st, host, "메모 저장")
+		e.hist(st, host, "메모 저장")
+		st.Log = append(st.Log, fmt.Sprintf("%s [메모] %s 메모 저장", e.stamp(), host))
 		return nil
 	})
 }
 
-// ConfirmEngineer 는 '확인 필요' 서버를 '인시던트 대기' 로 바꾼다. LockHosts(host) 가 필요하다.
-func (e *Engine) ConfirmEngineer(l *HostLocks, host string) error {
-	if !l.Has(host) {
+// ResetProbe 는 점검 상태만 초기화한다. 비고(servers.txt)·메모·인시던트·이관일·이력은 유지한다.
+func (e *Engine) ResetProbe(l *CheckLock) error {
+	if l == nil {
 		return errNoLock
 	}
 	return e.apply(func(st *State) error {
-		rec, ok := inList(st, host)
-		if !ok {
-			return fmt.Errorf("목록에 없는 hostname 입니다: %s", host)
+		for _, rec := range st.Hosts {
+			rec.Reach = false
+			rec.Checked = false
+			rec.SeenAt = ""
+			rec.HTReal = ""
+			rec.LastDay = ""
+			rec.PrevDay = ""
+			rec.PrevReach = false
+			rec.RecoveredOn = ""
 		}
-		if statusOf(rec.Info, rec.HostData, e.today()) != Ready {
-			return fmt.Errorf("%s: 확인 필요 상태가 아닙니다", host)
-		}
-		rec.Confirmed = true
-		e.act(st, host, "엔지니어 확인")
+		st.LastCheck = nil
+		st.Log = append(st.Log, fmt.Sprintf("%s [초기화] 점검 상태 초기화 완료 (비고·메모·이관기록 유지)", e.stamp()))
 		return nil
 	})
 }
@@ -121,6 +125,8 @@ func (e *Engine) Record(held *HostLocks, entries []Entry) (RecordResult, error) 
 
 	err = e.apply(func(st *State) error {
 		res = RecordResult{}
+		var savedHosts, cancelledHosts, incs []string
+		incSeen := map[string]bool{}
 		for _, en := range entries {
 			line := func(saved bool, format string, a ...any) {
 				res.Lines = append(res.Lines, RecordLine{en.Host, fmt.Sprintf(format, a...), saved})
@@ -129,28 +135,40 @@ func (e *Engine) Record(held *HostLocks, entries []Entry) (RecordResult, error) 
 			switch {
 			case !ok || !(held.Has(en.Host) || l.Has(en.Host)):
 				line(false, "%d번째 줄: 목록에 없는 hostname 입니다: %s", en.Line, en.Host)
-			case en.Inc == "취소" && rec.IDate == "" && statusOf(rec.Info, rec.HostData, e.today()) == Incident:
-				rec.Confirmed = false
-				e.act(st, en.Host, "확인 완료 취소")
-				line(false, "%s: 확인 완료를 취소했습니다 (확인 필요)", en.Host)
 			case en.Inc == "취소" && rec.IDate == "":
 				line(false, "%s: 취소할 이관 기록이 없습니다", en.Host)
 			case en.Inc == "취소":
 				rec.Inc, rec.IDate, rec.HTReal = "", "", ""
-				e.act(st, en.Host, "이관 기록 취소")
+				e.hist(st, en.Host, "이관 기록 취소")
+				cancelledHosts = append(cancelledHosts, en.Host)
 				line(false, "%s: 이관 기록을 취소했습니다", en.Host)
 			case rec.Inc != "" && en.Inc == "":
 				line(false, "%s: 이미 인시던트명이 있어 바꾸지 않았습니다 (%s)", en.Host, rec.Inc)
 			default:
 				rec.Inc, rec.IDate = en.Inc, e.today()
-				name, what := en.Inc, "완료"
-				if name == "" {
-					name, what = NeedRecord, "완료(기록필요)"
+				label := "이관 기록"
+				if en.Inc != "" {
+					label = "이관 기록: " + en.Inc
+					if !incSeen[en.Inc] {
+						incSeen[en.Inc] = true
+						incs = append(incs, en.Inc)
+					}
 				}
-				e.act(st, en.Host, "이관 기록: "+name)
+				e.hist(st, en.Host, label)
+				savedHosts = append(savedHosts, en.Host)
 				res.Saved = append(res.Saved, en.Host)
-				line(true, "%s: %s", en.Host, what)
+				line(true, "%s: 완료", en.Host)
 			}
+		}
+		if len(savedHosts) > 0 {
+			incLabel := "미입력"
+			if len(incs) > 0 {
+				incLabel = strings.Join(incs, ", ")
+			}
+			st.Log = append(st.Log, fmt.Sprintf("%s [이관] 이관 %d대 · %s (%s)", e.stamp(), len(savedHosts), strings.Join(savedHosts, ", "), incLabel))
+		}
+		if len(cancelledHosts) > 0 {
+			st.Log = append(st.Log, fmt.Sprintf("%s [이관] 취소 %d대 · %s", e.stamp(), len(cancelledHosts), strings.Join(cancelledHosts, ", ")))
 		}
 		return nil
 	})

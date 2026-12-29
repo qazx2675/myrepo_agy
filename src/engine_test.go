@@ -56,7 +56,7 @@ func TestListReload(t *testing.T) {
 	}
 	s := b.Snapshot()
 	log := strings.Join(s.Log, "\n")
-	if strings.Count(log, "db9 목록에 추가") != 1 || strings.Count(log, "web2 목록에서 삭제") != 1 {
+	if strings.Count(log, "[목록] 추가 1대 · db9") != 1 || strings.Count(log, "[목록] 삭제 1대 · web2") != 1 {
 		t.Fatal(log)
 	}
 	if len(s.History) != 1 || s.History[0].Host != "web2" || s.History[0].Date != "2026-12-12" {
@@ -220,7 +220,7 @@ func TestRecordMessages(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"# 주석\n\nnohost INC", "3번째 줄: 목록에 없는 hostname 입니다: nohost"},
 		{"web1 취소", "web1: 취소할 이관 기록이 없습니다"},
-		{"web1", "web1: 완료(기록필요) · HT ON (미조사)"},
+		{"web1", "web1: 완료 · HT ON (미조사)"},
 		{"web1  INC 예시\t1", "web1: 완료 · HT ON (미조사)"},
 		{"web1", "web1: 이미 인시던트명이 있어 바꾸지 않았습니다 (INC 예시 1)"},
 		{"web1 INC-2", "web1: 완료 · HT ON (미조사)"},
@@ -233,26 +233,47 @@ func TestRecordMessages(t *testing.T) {
 	if h := host(t, v.e, "web1"); h.IDate != "" || h.Inc != "" || h.Status != Down {
 		t.Fatal(h)
 	}
+	// 다건 이관 기록은 한 줄 요약("[이관] 이관 2대 · ...")으로 남긴다
+	run("web1 INC-10\nweb2 INC-10")
+	log := v.e.Snapshot().Log
+	last := log[len(log)-1]
+	if !strings.Contains(last, "[이관] 이관 2대 · web1, web2 (INC-10)") {
+		t.Fatalf("expected unified batch handover log, got %q", last)
+	}
+}
 
-	// 엔지니어 확인과 그 취소
-	l, err := v.e.LockHosts("web1")
+func TestResetProbe(t *testing.T) {
+	v := newEnv(t)
+	memo(t, v.e, "web1", "중요 메모")
+	_, err := v.e.Record(nil, ParseRecord("web2 INC-99"))
 	must(t, err)
-	if err := v.e.ConfirmEngineer(l, "web1"); err == nil {
-		t.Fatal("접속 불가인데 확인됨")
+	v.write("up.txt", "web1\n")
+	must(t, runCheck(t, v.e).Err)
+	if h := host(t, v.e, "web1"); !h.Reach || !h.Checked || h.HTReal == "" {
+		t.Fatalf("expected probed state: %+v", h)
 	}
-	l.Release()
-	cl, err := v.e.LockCheck()
+	l, err := v.e.LockCheck()
 	must(t, err)
-	v.e.RunCheck(context.Background(), cl, "수동")
-	l, err = v.e.LockHosts("web1")
-	must(t, err)
-	must(t, v.e.ConfirmEngineer(l, "web1"))
-	l.Release()
-	if h := host(t, v.e, "web1"); h.Status != Incident {
-		t.Fatal(h.Status)
+	defer l.Release()
+	must(t, v.e.ResetProbe(l))
+	v.e.Refresh()
+	s := v.e.Snapshot()
+	if s.LastCheck != nil {
+		t.Fatalf("LastCheck should be nil after reset: %+v", s.LastCheck)
 	}
-	if got := run("web1 취소"); got != "web1: 확인 완료를 취소했습니다 (확인 필요)" || host(t, v.e, "web1").Status != Ready {
-		t.Fatal(got)
+	w1 := host(t, v.e, "web1")
+	if w1.Reach || w1.Checked || w1.HTReal != "" || w1.SeenAt != "" || w1.LastDay != "" || w1.PrevDay != "" || w1.RecoveredOn != "" {
+		t.Fatalf("probe state not cleared: %+v", w1.HostData)
+	}
+	if w1.Memo != "중요 메모" || len(w1.Hist) == 0 {
+		t.Fatalf("memo/hist lost on reset: %+v", w1.HostData)
+	}
+	w2 := host(t, v.e, "web2")
+	if w2.Inc != "INC-99" || w2.IDate == "" {
+		t.Fatalf("handover record lost on reset: %+v", w2.HostData)
+	}
+	if last := s.Log[len(s.Log)-1]; !strings.Contains(last, "[초기화]") {
+		t.Fatalf("expected [초기화] log, got %q", last)
 	}
 }
 
@@ -326,7 +347,7 @@ func TestPerf500(t *testing.T) {
 	b := v.open("userB")
 	measure("변화 없는 Refresh (빈 잠금 파일 200개)", 50, func() { b.Refresh() })
 	measure("Snapshot", 50, func() { b.Snapshot() })
-	measure("Snapshot+Visible+DateStats", 50, func() { s := b.Snapshot(); s.Visible("", false); s.DateStats() })
+	measure("Snapshot+Visible+DateStats", 50, func() { s := b.Snapshot(); s.Visible(""); s.DateStats() })
 	measure("저장 1회", 20, func() { memo(t, v.e, "h001", time.Now().String()) })
 	fi, _ := os.Stat(v.cfg.statePath())
 	t.Logf("state.json %d KB", fi.Size()/1024)

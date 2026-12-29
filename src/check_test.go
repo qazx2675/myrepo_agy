@@ -24,8 +24,8 @@ func TestCheck(t *testing.T) {
 	v.write("nothread.txt", "new1\n")
 	r := runCheck(t, v.e)
 	must(t, r.Err)
-	// 대상: web1 web2 db1 db2 (투입완료 포함) + new1 (서비스 전). 총 5대
-	if r.Target != 5 || r.OK != 2 || len(r.On) != 2 || len(r.Off) != 0 || r.Same != 3 {
+	// 대상: web1 web2 db1 (미투입 HW장애) + new1 (서비스 전). db2(Y)는 제외. 총 4대
+	if r.Target != 4 || r.OK != 2 || len(r.On) != 2 || len(r.Off) != 0 || r.Same != 2 {
 		t.Fatalf("%+v", r)
 	}
 	if h := host(t, v.e, "web1"); h.Status != Ready || h.HTReal != "ON" || h.SeenAt != "12-26 08:12" {
@@ -37,25 +37,28 @@ func TestCheck(t *testing.T) {
 	if h := host(t, v.e, "web2"); h.Status != Down || h.HTReal != "" {
 		t.Fatal(h)
 	}
-	if h := host(t, v.e, "db2"); h.Status != Unreachable || !h.Checked || h.Reach || h.Fault() {
+	if h := host(t, v.e, "db2"); h.Status != Done || h.Checked || h.Fault() {
 		t.Fatal(h)
 	}
 	v.write("up.txt", "web2\n")
 	r = runCheck(t, v.e)
 	must(t, r.Err)
-	want := "대상 5대 (VM 제외 전체) · 접속 1대\n새로 접속됨 1대\n  web2  (2026-12-12, HW장애)\n접속 끊김 2대\n  web1  (2026-12-12, HW장애)\n  new1  (2026-12-28, 서비스 전)\n변화 없음 2대"
+	want := "대상 4대 (미투입·비VM) · 접속 1대\n새로 접속됨 1대\n  web2  (2026-12-12, HW장애)\n접속 끊김 2대\n  web1  (2026-12-12, HW장애)\n  new1  (2026-12-28, 서비스 전)\n변화 없음 1대"
 	if r.Text() != want {
 		t.Fatal(r.Text())
 	}
 	log := v.read("data/check.log")
-	if strings.Count(log, "\n") != 2 || !strings.HasPrefix(log, "2026-12-26 08:12:00 수동 완료 대상 5 접속 2") {
+	if strings.Count(log, "\n") != 2 || !strings.HasPrefix(log, "2026-12-26 08:12:00 수동 완료 대상 4 접속 2") {
 		t.Fatal(log)
 	}
 	if left, _ := os.ReadDir(v.cfg.tmpDir()); len(left) != 0 {
 		t.Fatal("임시 폴더가 남음", left)
 	}
-	if lc := v.e.Snapshot().LastCheck; lc == nil || lc.Target != 5 || lc.OK != 1 {
+	if lc := v.e.Snapshot().LastCheck; lc == nil || lc.Target != 4 || lc.OK != 1 {
 		t.Fatal(lc)
+	}
+	if h := host(t, v.e, "web2"); h.Status != TodayReady {
+		t.Fatalf("same-day recovery expected TodayReady, got %+v", h)
 	}
 }
 
@@ -115,7 +118,7 @@ func TestCheckTimeoutKillsGroup(t *testing.T) {
 	r := runCheck(t, v.e)
 	el := time.Since(start)
 	must(t, r.Err)
-	if el > 2500*time.Millisecond || !strings.Contains(r.Text(), "시간 제한으로 중단") || r.Unknown != 4 || len(r.Off) != 0 || r.OK != 2 {
+	if el > 2500*time.Millisecond || !strings.Contains(r.Text(), "시간 제한으로 중단") || r.Unknown != 3 || len(r.Off) != 0 || r.OK != 2 {
 		t.Fatalf("%v %+v", el, r)
 	}
 	if !host(t, v.e, "new1").Reach || !host(t, v.e, "web1").Reach {
@@ -177,7 +180,7 @@ func TestDuringCheck(t *testing.T) {
 	if h := host(t, b, "web1"); h.Memo != "점검 중 메모" || !h.Reach {
 		t.Fatal(h)
 	}
-	if h := host(t, b, "web2"); h.Inc != "INC-7" || h.Status != Unreachable {
+	if h := host(t, b, "web2"); h.Inc != "INC-7" || h.Status != Done {
 		t.Fatal(h)
 	}
 	if b.Snapshot().Checking != nil {
@@ -238,7 +241,7 @@ func TestHTAndTexts(t *testing.T) {
 	v.e.Refresh()
 	s := v.e.Snapshot()
 	one, today := s.ExcelChoice("web1")
-	if one == nil || len(today) != 2 || ExcelText(today) != "Y\tINC-5\t2026-12-26\nY\t확인후 기록필요\t확인후 기록필요" {
+	if one == nil || len(today) != 2 || ExcelText(today) != "Y\tINC-5\t2026-12-26\nY\t\t2026-12-26" {
 		t.Fatalf("%q", ExcelText(today))
 	}
 	p1, err := v.e.SaveOut("excel", "a")
@@ -256,17 +259,17 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 		"2026-12-12\tVM\tVMWARE\tvm-past\tweb\tA사업부\tOFF\tN\tVM 서버\tO\n"+
 		"2026-12-12\tVM\tVMWARE\tvm-done\tweb\tA사업부\tOFF\tY\tVM 투입\tO\n"+
 		"2026-12-28\tVM\tVMWARE\tvm-future\tweb\tA사업부\tON\tN\t신규 VM\tO\n")
-	v.write("up.txt", "web1\nnew1\nvm-past\nvm-done\nvm-future\n")
+	v.write("up.txt", "web1\nnew1\ndb2\nvm-past\nvm-done\nvm-future\n")
 	v.e.Refresh()
 
 	r := runCheck(t, v.e)
 	must(t, r.Err)
-	if r.Target != 5 || r.OK != 2 {
+	if r.Target != 4 || r.OK != 2 {
 		t.Fatalf("unexpected counts: %+v", r)
 	}
 	args := v.read("args")
-	if strings.Contains(args, "vm-past") || strings.Contains(args, "vm-done") || strings.Contains(args, "vm-future") {
-		t.Fatalf("VM included in args: %s", args)
+	if strings.Contains(args, "vm-past") || strings.Contains(args, "vm-done") || strings.Contains(args, "vm-future") || strings.Contains(args, "db2") {
+		t.Fatalf("excluded host included in args: %s", args)
 	}
 	if h := host(t, v.e, "vm-past"); h.Status != Down || h.Reach || h.HTReal != "" || !h.Fault() {
 		t.Fatalf("vm-past: %+v", h)
@@ -277,7 +280,7 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 	if h := host(t, v.e, "vm-future"); h.Status != Plan || h.Reach || h.HTReal != "" || h.Fault() {
 		t.Fatalf("vm-future: %+v", h)
 	}
-	if h := host(t, v.e, "db2"); h.Status != Unreachable || !h.Checked || h.Fault() {
+	if h := host(t, v.e, "db2"); h.Status != Done || h.Checked || h.Fault() {
 		t.Fatalf("db2: %+v", h)
 	}
 	if v.e.Snapshot().Faults() != 4 {
@@ -319,13 +322,63 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 	}
 }
 
+func TestFaultOnlyAndDayRollover(t *testing.T) {
+	v := newEnv(t)
+	v.write("up.txt", "")
+	// Day 1: web1, web2, db1 불가 (new1 은 서비스 전, db2 는 투입 Y)
+	l, err := v.e.LockCheck()
+	must(t, err)
+	r := v.e.RunCheckMode(context.Background(), l, "자동", true, nil)
+	must(t, r.Err)
+	if r.Target != 3 || !r.FaultOnly || !strings.Contains(r.Text(), "(HW장애)") {
+		t.Fatalf("faultOnly report: %+v %q", r, r.Text())
+	}
+	if args := v.read("args"); strings.Contains(args, "new1") || strings.Contains(args, "db2") {
+		t.Fatalf("non-fault host probed in faultOnly mode: %s", args)
+	}
+
+	// Day 2: web2 접속됨 -> TodayReady (HW장애(오늘가능))
+	v.now = v.now.AddDate(0, 0, 1)
+	v.write("up.txt", "web2\n")
+	var marks int
+	l, err = v.e.LockCheck()
+	must(t, err)
+	r = v.e.RunCheckMode(context.Background(), l, "자동", true, func(done, total int, host string) {
+		if done == 1 && total == 3 && host == "web2" {
+			marks++
+		}
+	})
+	must(t, r.Err)
+	if marks != 1 || host(t, v.e, "web2").Status != TodayReady {
+		t.Fatalf("day2: marks=%d web2=%+v", marks, host(t, v.e, "web2"))
+	}
+	// 같은 날 재점검해도 TodayReady 유지
+	l, err = v.e.LockCheck()
+	must(t, err)
+	must(t, v.e.RunCheckMode(context.Background(), l, "수동", false, nil).Err)
+	if host(t, v.e, "web2").Status != TodayReady {
+		t.Fatalf("day2 recheck should stay TodayReady: %+v", host(t, v.e, "web2"))
+	}
+	// Day 3: 계속 접속 가능 -> Ready (HW장애(가능))
+	v.now = v.now.AddDate(0, 0, 1)
+	l, err = v.e.LockCheck()
+	must(t, err)
+	must(t, v.e.RunCheckMode(context.Background(), l, "자동", true, nil).Err)
+	if host(t, v.e, "web2").Status != Ready {
+		t.Fatalf("day3 should become Ready: %+v", host(t, v.e, "web2"))
+	}
+}
+
 func TestLineSinkANSIAndKorean(t *testing.T) {
+	calls := 0
 	sink := &lineSink{
 		want:    map[string]bool{"h1": true, "h2": true},
 		marked:  map[string]bool{},
 		threads: map[string]int{},
+		onMark:  func(string) { calls++ },
 	}
 	sink.line("\x1b[32mh1: __SH_OK__\x1b[0m")
+	sink.line("\x1b[32mh1: __SH_OK__\x1b[0m") // 중복 marker 는 콜백 1회
 	sink.line("\x1b[32mh1: Thread(s) per core:  2\x1b[0m")
 	sink.line("h2: __SH_OK__")
 	sink.line("h2: 코어당 스레드:  1")
@@ -334,5 +387,8 @@ func TestLineSinkANSIAndKorean(t *testing.T) {
 	}
 	if !sink.marked["h2"] || sink.threads["h2"] != 1 {
 		t.Fatalf("h2 Korean parse failed: marked=%v threads=%v", sink.marked["h2"], sink.threads["h2"])
+	}
+	if calls != 2 {
+		t.Fatalf("onMark calls=%d want 2", calls)
 	}
 }

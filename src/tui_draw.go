@@ -7,12 +7,12 @@ import (
 )
 
 const (
-	minW  = 120
-	minH  = 30 // 이보다 낮으면 그리지 않는다
+	minW  = 96
+	minH  = 26 // 이보다 낮으면 그리지 않는다
 	fullH = 42 // 시안 높이. 이보다 낮으면 가운데 패널과 목록의 줄을 줄인다
 )
 
-// 시안의 색. 완료 파랑, HW장애 빨강, 서비스 전 회색. 서비스일자 색(palette)은 이 셋을 쓰지 않는다.
+// 시안의 색. 완료 파랑, HW장애 빨강, 오늘가능 청록, 서비스 전 회색. 서비스일자 색(palette)은 이 셋을 쓰지 않는다.
 var (
 	cNone   = tcell.ColorDefault
 	cFg     = tcell.NewHexColor(0xd7dce3)
@@ -36,15 +36,13 @@ var (
 )
 
 var statusColor = map[Status]tcell.Color{
-	Down:        cRed,
-	Ready:       cYellow,
-	Incident:    cOrange,
-	Unreachable: cPink,
-	Plan:        cDim,
-	PlanOK:      cGreen,
-	VM:          cVM,
-	Need:        cNeed,
-	Done:        cDone,
+	Down:       cRed,
+	TodayReady: cCyan,
+	Ready:      cYellow,
+	Plan:       cDim,
+	PlanOK:     cGreen,
+	VM:         cVM,
+	Done:       cDone,
 }
 
 // lowColor 는 8색 터미널용이다. 어두운 색이 바탕에 묻히지 않게 직접 정한다.

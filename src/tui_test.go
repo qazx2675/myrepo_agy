@@ -47,7 +47,7 @@ func mockEnv(t *testing.T) *env {
 	data := map[string]HostData{
 		"app-a03": d("INC-예시-0231", "2026-12-23"), "app-a01": d("INC-예시-0198", "2026-12-22"), "app-a02": d("INC-예시-0198", "2026-12-22"),
 		"db-b02": d("INC-예시-0202", "2026-12-22"), "web-b01": d("INC-예시-0231", "2026-12-23"), "db-a01": d("", "2026-12-23"),
-		"db-a02":  {Confirmed: true, Reach: true, SeenAt: "12-24 14:00", Hist: []string{"12-24 14:00 접속 확인", "12-24 15:10 엔지니어 확인"}},
+		"db-a02":  {LastDay: "2026-12-26", PrevDay: "2026-12-25", PrevReach: false, Reach: true, Checked: true, SeenAt: "12-26 08:00", Hist: []string{"12-25 14:00 접속 불가", "12-26 08:00 접속 확인"}},
 		"web-b02": ready, "app-b01": ready, "app-c01": ready, "web-d01": {Reach: true, SeenAt: "12-26 08:00"}, "db-e01": {Reach: true, SeenAt: "12-26 08:00"},
 	}
 	must(t, v.e.apply(func(st *State) error {
@@ -62,7 +62,7 @@ func mockEnv(t *testing.T) *env {
 		}
 		st.Hosts["web-b01"].HTReal, st.Hosts["db-a01"].HTReal = "OFF", "?"
 		st.LastCheck = &LastCheck{"12-26 08:00", 14, 7}
-		st.Log = []string{"12-26 08:00 자동 점검: 대상 14대, 접속 7대"}
+		st.Log = []string{"12-26 08:00 [점검] 접속 7/14대 · HW장애 11대 · 오늘가능 1대 (db-a02)"}
 		return nil
 	}))
 	total := map[string]int{"2026-12-05": 6, "2026-12-12": 7, "2026-12-19": 5}
@@ -104,7 +104,6 @@ func newTester(t *testing.T, e *Engine, w, h int) *tester {
 
 func (x *tester) event(ev tcell.Event) {
 	x.u.handle(ev)
-	x.u.popQueue()
 	x.u.draw()
 }
 
@@ -145,7 +144,6 @@ func (x *tester) job() {
 	select {
 	case f := <-x.u.jobDone:
 		x.u.finishJob(f)
-		x.u.popQueue()
 		x.u.draw()
 	case <-time.After(10 * time.Second):
 		x.t.Fatal("작업이 끝나지 않음")
@@ -218,27 +216,24 @@ func other(t *testing.T, path string) func() {
 func TestMainScreen(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
 	t.Log("\n" + x.dump())
-	x.has("srv_handover v1.3.0", " 1 현황   2 서버 목록   3 이력 ", "전체 21 · HW장애 11 · 서비스 전 3  ! 확인 필요 3  HT 불일치 1",
-		"상태별 대수", "2026년 12월", "점검 08:00 · 다음 14:00", "! 12-25 16:30 누락", "7/14", "■ 2026-12-05  (D+21)  완료 4/6", "app-a01", "■ 서비스완료 7", "오늘 11대")
+	x.has("srv_handover v1.4.0", " 1 현황   2 서버 목록   3 이력 ", "전체 21·HW장애 11·전 3", "! 오늘가능 1", "! 가능 3", "HT불일치 1",
+		"상태별 대수", "2026년 12월", "점검 08:00 · 수동(r)", "7/14", "■ 2026-12-05  (D+21)  완료 4/6", "app-a01", "■ 완료 7", "오늘 11대", "검색: 호스트명")
 	// 모든 줄이 120칸 이하이고 상자 오른쪽 선이 같은 칸에 있다 (한글 줄맞춤)
 	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
 	x.press("2")
 	x.press(tcell.KeyEnd)
 	x.has("이력", "db-e01", "선택 서버 상세")
 	x.press("3")
-	x.has("이관 기록 (목록에서 지워진 서버 포함)", "INC-예시-0231", "확인후 기록필요", "작업 이력 (최근 것부터)", "자동 점검: 대상 14대", "목록 ON ≠ 실제 OFF")
+	x.has("이관 기록 (목록에서 지워진 서버 포함)", "INC-예시-0231", "작업 이력 (최근 것부터)", "[점검] 접속 7/14대", "목록 ON ≠ 실제 OFF")
+	x.hasNot("확인후 기록필요")
 	x.press("m")
 	x.has("1 또는 2 를 눌러")
 	x.press("1")
 	x.has("⣿")
+	// b 토글은 제거되었고 점자(Braille) 반원이 고정이다
 	x.press("b")
-	x.hasNot("⣿")
-	if d := x.dump(); !strings.ContainsAny(d, "▟▙▛▜") {
-		t.Fatal("블록 반원이 없음\n" + d)
-	}
-	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
-	x.press("ㅠ")
 	x.has("⣿")
+	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
 }
 
 // aligned 는 모든 줄에서 상자의 세로선이 정한 칸에 있는지 본다.
@@ -247,10 +242,10 @@ func (x *tester) aligned(top, mid []int) {
 	cells, w, h := x.scr.GetContents()
 	for y := 1; y < h-1; y++ {
 		cols := top
-		if y >= 12 {
+		if y >= 11 {
 			cols = mid
 		}
-		if y >= 26 {
+		if y >= 25 {
 			cols = []int{0, 81, 82, 119}
 		}
 		for _, c := range cols {
@@ -271,7 +266,7 @@ func TestColors(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
 	x.sel("app-a02")
 	for y, l := range strings.Split(x.dump(), "\n") {
-		if y > 26 && strings.HasPrefix(l, "│ ■ app-a02") {
+		if y > 25 && strings.HasPrefix(l, "│ ■ app-a02") {
 			if _, bg := x.style(10, y); bg != cSel {
 				t.Error("선택 줄 바탕", bg)
 			}
@@ -309,33 +304,11 @@ func TestTimePasses(t *testing.T) {
 	if !x.tick() {
 		t.Fatal("다음 점검 시각")
 	}
-	x.has("다음 16:30")
-	v.now = v.now.Add(11 * time.Minute)
-	if !x.tick() {
-		t.Fatal("누락")
-	}
-	x.has("! 12-26 14:00 누락 +1")
 	v.now = time.Date(2026, 12, 27, 0, 0, 1, 0, kst)
 	if !x.tick() {
 		t.Fatal("자정")
 	}
-	x.has("(D+22)", "점검 12-26 08:00", "전체 21 · HW장애 13 · 서비스 전 1")
-}
-
-func TestAskStale(t *testing.T) {
-	v := mockEnv(t)
-	x := newTester(t, v.e, 120, 42)
-	x.sel("db-a02")
-	_, err := v.open("b").Record(nil, ParseRecord("db-a02 INC-5"))
-	must(t, err)
-	x.press(tcell.KeyEnter) // 1초 갱신 전
-	x.has("다른 사용자가 방금 상태를 바꿨습니다")
-	if x.u.job != nil || x.u.dlg != nil || len(x.copies) != 0 || host(t, v.e, "db-a02").Inc != "INC-5" {
-		t.Fatal("두 번째 요청이 만들어짐")
-	}
-	if len(v.open("c").Snapshot().Editing) != 0 {
-		t.Fatal("잠금이 남음")
-	}
+	x.has("(D+22)", "점검 12-26 08:00", "전체 21·HW장애 13·전 1")
 }
 
 func TestEditorKeys(t *testing.T) {
@@ -426,7 +399,11 @@ func TestKoreanKeys(t *testing.T) {
 	}
 	x.press("ㄱ")
 	x.job()
-	x.has("점검 결과")
+	if x.u.dlg != nil || !strings.Contains(x.u.msg, "점검 완료") {
+		t.Fatalf("dlg=%v msg=%q", x.u.dlg, x.u.msg)
+	}
+	x.press("ㅔ")
+	x.has("수동 점검 결과")
 	x.press(tcell.KeyEscape, "ㅂ")
 	if !x.u.quit {
 		t.Fatal("ㅂ")
@@ -434,11 +411,17 @@ func TestKoreanKeys(t *testing.T) {
 }
 
 func TestSizes(t *testing.T) {
-	x := newTester(t, mockEnv(t).e, 100, 30)
-	x.has("터미널이 작습니다", "필요 120x30 · 현재 100x30")
+	x := newTester(t, mockEnv(t).e, 95, 25)
+	x.has("터미널이 작습니다", "필요 96x26 · 현재 95x25")
 	x.press("q")
 	if x.u.quit {
 		t.Fatal("작은 화면에서 키가 동작함")
+	}
+	x.scr.SetSize(96, 26)
+	x.event(tcell.NewEventResize(96, 26))
+	x.has("서버 목록", "상태별 대수")
+	if strings.Contains(strings.Split(x.dump(), "\n")[20], "사업부") || strings.Contains(strings.Split(x.dump(), "\n")[20], "HT") {
+		t.Fatal("96칸에서는 목록 사업부/HT 열 자동 숨김이 되어야 함\n" + x.dump())
 	}
 	x.scr.SetSize(140, 60)
 	x.event(tcell.NewEventResize(140, 60))
@@ -480,21 +463,19 @@ func TestListKeys(t *testing.T) {
 		t.Fatal(x.u.sel)
 	}
 	x.press("]")
-	x.has("서버 목록 · 2026-12-05 만 (Esc 해제)", "2026-12-05 (D+21)")
+	x.has("서버 목록 · 2026-12-05 (Esc 해제)", "■ 2026-12-05  (D+21)")
 	x.press("[[")
-	x.has("서버 목록 · 2026-12-28 만")
+	x.has("서버 목록 · 2026-12-28 (Esc 해제)")
 	x.press(tcell.KeyEscape)
 	x.hasNot("Esc 해제")
-	x.press("h")
-	x.has("완료 숨김")
-	x.sel("db-a02")
-	if len(x.u.vis) != 14 {
-		t.Fatal(len(x.u.vis))
-	}
-	x.press("ㅗ") // 한글 입력 상태의 h
-	if len(x.u.vis) != 21 || x.u.sel != 0 {
-		t.Fatal(len(x.u.vis))
-	}
+	x.press("f")
+	x.has("[필터]")
+	x.press("2")
+	x.has("구분:HW장애")
+	x.press(tcell.KeyEscape)
+	x.hasNot("[필터]")
+	x.press(tcell.KeyEscape)
+	x.hasNot("구분:")
 	x.paste("q\nrm")
 	if x.u.quit || x.u.dlg != nil || x.u.job != nil {
 		t.Fatal("붙여넣은 글자가 단축키로 실행됨")
@@ -521,19 +502,14 @@ func TestEnterByStatus(t *testing.T) {
 	}
 	x.sel("app-b01")
 	x.press(tcell.KeyEnter)
-	x.has("엔지니어 확인", "app-b01 의 조치가 끝났다고 확인받았습니까?")
-	if h, _ := v.open("b").heldLocks(); h != nil || v.e.Snapshot().Hosts == nil {
-		t.Fatal(h)
+	x.has("이관 완료 기록")
+	if d, ok := x.u.dlg.(*recordDlg); !ok || d.ed.text() != "app-b01 " {
+		t.Fatalf("unexpected dialog: %T", x.u.dlg)
 	}
-	x.press(tcell.KeyRight, tcell.KeyEnter)
-	if host(t, v.e, "app-b01").Status != Ready || x.u.dlg != nil {
-		t.Fatal("아직")
+	x.press(tcell.KeyEscape)
+	if x.u.dlg != nil {
+		t.Fatal("닫히지 않음")
 	}
-	x.press(tcell.KeyEnter, tcell.KeyEnter)
-	if host(t, v.e, "app-b01").Status != Incident || x.u.dlg != nil {
-		t.Fatal("확인 완료")
-	}
-	x.has("> 인시대기")
 }
 
 func TestMemoAndLocks(t *testing.T) {
@@ -600,23 +576,27 @@ func TestCheckKey(t *testing.T) {
 	v.write("sleep", "0.5")
 	x := newTester(t, v.e, 120, 42)
 	x.press("r")
-	x.has("점검 중 · 대상 21대")
+	x.has("수동 점검 중")
 	x.press("r")
-	x.has("이 화면에서 점검 중입니다")
+	x.has("이 화면에서 수동 점검 중입니다")
 	x.sel("db-b01")
 	x.press("m", "점검 중 메모") // 점검이 키를 막지 않는다
 	x.job()
 	x.has("db-b01 메모") // 입력 중이면 결과가 화면을 빼앗지 않는다
 	x.press(tcell.KeyEnter)
-	x.has("점검 결과 · 이전 점검과 달라진 것", "대상 21대", "새로 접속됨 2대", "web-d02  (2026-12-26, 서비스 전)", "접속 끊김 1대", "db-e01")
-	x.press(tcell.KeyEscape)
+	if x.u.dlg != nil {
+		t.Fatal("완료 후 강제 팝업이 뜨면 안 됨")
+	}
 	x.has("점검 08:12")
+	x.press("p")
+	x.has("수동 점검 결과", "대상 14대", "새로 접속됨 2대", "web-d02  (2026-12-26, 서비스 전)", "접속 끊김 1대", "db-e01")
+	x.press(tcell.KeyEscape)
 	if host(t, v.e, "db-b01").Memo != "점검 중 메모" {
 		t.Fatal("메모")
 	}
 	v.write("sleep", "20")
 	x.press("r", "q")
-	x.has("점검 중입니다", "중단합니다")
+	x.has("수동 점검 중입니다", "중단합니다")
 	x.press(tcell.KeyEnter)
 	if x.u.quit {
 		t.Fatal("계속인데 종료")
@@ -638,11 +618,11 @@ func TestRequestAndExcel(t *testing.T) {
 	v := mockEnv(t)
 	x := newTester(t, v.e, 120, 42)
 	x.press("c")
-	if len(x.copies) != 1 || !strings.Contains(x.copies[0], "아래서버 3대는") || !strings.Contains(x.copies[0], "- web-b02 / DELL 2026005") {
+	if len(x.copies) != 1 || !strings.Contains(x.copies[0], "아래서버 4대는") || !strings.Contains(x.copies[0], "- web-b02 / DELL 2026005") {
 		t.Fatal(x.copies)
 	}
 	files, _ := os.ReadDir(v.dir + "/out")
-	if len(files) != 1 || !strings.Contains(v.read("out/"+files[0].Name()), "아래서버 3대는") {
+	if len(files) != 1 || !strings.Contains(v.read("out/"+files[0].Name()), "아래서버 4대는") {
 		t.Fatal(files)
 	}
 	x.sel("gpu-a01")
@@ -696,85 +676,46 @@ func TestRecordKey(t *testing.T) {
 	x.tick()
 	v.write("sleep", "0.3")
 	x.press(tcell.KeyCtrlS)
-	x.has("이관 기록 결과", "app-b01: 완료 · HT OFF (미조사)", "app-c01: 완료(기록필요)", "3번째 줄: 목록에 없는 hostname 입니다: nohost", "2대의 HT 를 조사하고")
+	x.has("이관 기록 결과 (미입력 줄 있음)", "app-b01: 완료 · HT OFF (미조사)", "app-c01: 완료 · HT OFF (미조사)", "3번째 줄: 목록에 없는 hostname 입니다: nohost", "HT 조사는 백그라운드에서 진행 중입니다 (p 보기).")
 	x.job()
-	x.has("app-b01: 완료 · HT OFF · 일치", "서비스 가동요청드립니다", "app-c01|compute|C사업부")
+	x.press(tcell.KeyEnter) // "남은 줄 고쳐서 다시 입력"
+	x.has("이관 완료 기록", "nohost INC-9")
+	x.press(tcell.KeyEscape, "p")
+	x.has("app-b01: 완료 · HT OFF · 일치", "서비스 가동요청드립니다", "app-c01|compute|C사업부", "코멘트 복사")
+	x.press(tcell.KeyEnter)
 	if len(x.copies) != 1 || !strings.Contains(x.copies[0], "서비스투입일 : 2026-12-26\nhostname|job종류|사업부\napp-b01|compute|C사업부\napp-c01|compute|C사업부\n") {
 		t.Fatal(x.copies)
 	}
-	x.press(tcell.KeyEnter)
-	if len(x.copies) != 2 {
-		t.Fatal("다시 출력")
-	}
-	x.press(tcell.KeyRight, tcell.KeyEnter)
-	x.has("이관 완료 기록", "nohost INC-9")
-	x.press(tcell.KeyEscape)
 	if h := host(t, v.e, "app-b01"); h.Inc != "INC-9 디스크" || h.Status != Done {
 		t.Fatal(h)
 	}
 
-	// HT 불일치: 코멘트를 만들지 않는다. 닫은 뒤 끝나면 결과를 띄운다
+	// HT 불일치: 강제 팝업 없이 백그라운드 완료 후 p 로 확인
 	v.write("ht_on.txt", "app-c02\n")
 	v.write("up.txt", "app-c02\n")
-	x.press("i", "app-c02 INC-1", tcell.KeyCtrlS, tcell.KeyEscape)
+	x.press("i", "app-c02 INC-1", tcell.KeyCtrlS)
 	if x.u.dlg != nil || x.u.job == nil {
-		t.Fatal("닫기")
+		t.Fatalf("dlg=%v job=%v", x.u.dlg, x.u.job)
 	}
 	x.job()
-	x.has("HT 가 일치하지 않아 코멘트를 만들지 않았습니다.", "app-c02: HT 목록 OFF ≠ 실제 ON", "HT 다시 조사")
-	v.write("ht_on.txt", "")
-	x.press(tcell.KeyEnter)
-	x.job()
-	x.has("app-c02: 완료 · HT OFF · 일치")
+	if x.u.dlg != nil {
+		t.Fatal("HT 조사 완료 후 강제 팝업이 뜨면 안 됨")
+	}
+	x.press("p")
+	x.has("HT 가 일치하지 않아 코멘트를 만들지 않았습니다.", "app-c02: HT 목록 OFF ≠ 실제 ON")
 	x.press(tcell.KeyEscape)
 
 	// 다른 사용자가 점검 중: 기록은 저장하고 HT 조사는 나중에
 	free = other(t, v.cfg.locksDir()+"/"+checkLockName)
 	x.press("i", "db-c01 INC-1", tcell.KeyCtrlS)
-	x.has("이관 기록은 저장했습니다. HT 는 조사하지 못했습니다: 10.1.1.7 (pts/3, pid 4242) 점검 중")
+	if x.u.dlg != nil || !strings.Contains(x.u.msg, "HT 조사 불가") {
+		t.Fatalf("dlg=%v msg=%q", x.u.dlg, x.u.msg)
+	}
+	x.press("p")
+	x.has("HT 는 조사하지 못했습니다: 10.1.1.7 (pts/3, pid 4242) 점검 중")
 	free()
-	x.press(tcell.KeyEscape, "i", "db-c01 취소", tcell.KeyCtrlS)
+	x.press(tcell.KeyEscape, "i", "db-c01 취소", tcell.KeyCtrlS, "p")
 	x.has("db-c01: 이관 기록을 취소했습니다")
-}
-
-func TestAskFlow(t *testing.T) {
-	v := mockEnv(t)
-	v.write("up.txt", "db-a02\n")
-	v.write("ht_on.txt", "db-a02\n")
-	v.write("sleep", "0.3")
-	x := newTester(t, v.e, 120, 42)
-	x.sel("db-a02")
-	x.press(tcell.KeyEnter)
-	x.has("인시던트 대기 1대", "1대의 HT 를 조사하고 있습니다")
-	x.press(tcell.KeyEscape)
-	x.has("HT 조사를 중단했습니다")
-	x.job()
-	if len(x.copies) != 0 || x.u.dlg != nil {
-		t.Fatal("중단했는데 결과가 나옴")
-	}
-	x.press(tcell.KeyEnter)
-	x.job()
-	x.has("서비스 가동 요청 코멘트 · 인시던트 대기 1대", "db-a02|db|B사업부", "인시던트를 만든 뒤 입력하세요")
-	if len(x.copies) != 1 {
-		t.Fatal(x.copies)
-	}
-	b := v.open("b")
-	if _, ok := b.Snapshot().Editing["db-a02"]; !ok {
-		t.Fatal("인시던트명 입력 중 잠금 없음")
-	}
-	x.press(tcell.KeyCtrlP, tcell.KeyEnter)
-	x.has("한 번 더 누르면 완료(기록필요)로 저장합니다")
-	x.press("취소", tcell.KeyEnter)
-	x.has("'취소' 는 인시던트명으로 쓸 수 없습니다")
-	x.press(tcell.KeyCtrlU, "INC-77 메모리", tcell.KeyEnter)
-	x.has("1대에 이관 기록을 저장했습니다")
-	if h := host(t, v.e, "db-a02"); h.Inc != "INC-77 메모리" || h.IDate != "2026-12-26" || len(x.copies) != 2 {
-		t.Fatalf("%+v", h)
-	}
-	b.Refresh()
-	if len(b.Snapshot().Editing) != 0 {
-		t.Fatal("잠금이 남음")
-	}
 }
 
 func TestBannerAndReload(t *testing.T) {
@@ -803,7 +744,7 @@ func TestBannerAndReload(t *testing.T) {
 	e.now = t0.AddDate(0, 1, 6) // 새 달, 빈 목록에 가까운 상태
 	os.RemoveAll(e.dir + "/data")
 	y := newTester(t, e.open("c"), 120, 42)
-	y.has("서버가 없습니다", "점검 기록 없음", "2027년 2월")
+	y.has("서버가 없습니다", "미점검", "2027년 2월")
 	y.press("m", tcell.KeyEnter, "[]hbe23", tcell.KeyDown)
 }
 
@@ -848,10 +789,8 @@ func TestLoop(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	memo(t, v.open("b"), "app-a01", "다른 사용자 메모")
 	time.Sleep(200 * time.Millisecond)
-	x.scr.InjectKey(tcell.KeyRune, 'r', 0) // 자동 감시 대신 r 새로고침으로 반영
-	time.Sleep(400 * time.Millisecond)
-	x.scr.InjectKey(tcell.KeyEscape, 0, 0) // 점검 결과 창 닫기
-	time.Sleep(200 * time.Millisecond)
+	x.scr.InjectKey(tcell.KeyRune, 'r', 0) // r 새로고침으로 백그라운드 반영(완료 모달 없음)
+	time.Sleep(500 * time.Millisecond)
 	sig <- syscall.SIGTERM
 	if s := <-done; s != syscall.SIGTERM {
 		t.Fatal(s)
@@ -937,25 +876,28 @@ func TestTUIVM(t *testing.T) {
 		t.Fatalf("unexpected summary:\n%s", sum)
 	}
 
-	// 낮은 창(120x30)에서도 아래 테두리가 깨지지 않는다
-	x.scr.SetSize(120, 30)
-	x.event(tcell.NewEventResize(120, 30))
-	x.press("1")
-	lines := strings.Split(x.dump(), "\n")
-	if b := strings.TrimRight(lines[28], " "); !strings.HasSuffix(b, "┘") && !strings.HasSuffix(b, "╯") {
-		t.Fatalf("120x30 아래 테두리가 덮임: %q\n%s", b, x.dump())
+	// 낮은 창(96x26, 120x30)에서도 아래 테두리가 깨지지 않는다
+	for _, sz := range [][2]int{{96, 26}, {120, 30}} {
+		x.scr.SetSize(sz[0], sz[1])
+		x.event(tcell.NewEventResize(sz[0], sz[1]))
+		x.press("1")
+		lines := strings.Split(x.dump(), "\n")
+		if b := strings.TrimRight(lines[sz[1]-2], " "); !strings.HasSuffix(b, "┘") && !strings.HasSuffix(b, "╯") {
+			t.Fatalf("%dx%d 아래 테두리가 덮임: %q\n%s", sz[0], sz[1], b, x.dump())
+		}
 	}
 
-	// VM 만 이관 기록: gossh 없이 즉시 기록되고 상태는 VM(점검제외) 유지
+	// VM 만 이관 기록: gossh 없이 즉시 기록되고 강제 팝업 없이 p 로 확인, 상태는 VM(점검제외) 유지
 	v.e.Cfg.Gossh = "/nonexistent"
 	x.scr.SetSize(120, 42)
 	x.event(tcell.NewEventResize(120, 42))
 	x.press("i")
 	x.paste("vm1 INC-VM1")
 	x.press(tcell.KeyCtrlS)
-	if x.u.job != nil {
-		t.Fatal("VM 만 기록했는데 HT 조사 작업이 시작됨")
+	if x.u.job != nil || x.u.dlg != nil {
+		t.Fatalf("VM 만 기록했는데 job=%v dlg=%v", x.u.job, x.u.dlg)
 	}
+	x.press("p")
 	x.has("vm1: 완료 · HT OFF (점검 제외)")
 	if h := host(t, v.e, "vm1"); h.Status != VM || h.IsDone() || h.Inc != "INC-VM1" {
 		t.Fatalf("vm1 status after record: %+v", h)
@@ -969,48 +911,101 @@ func TestFilterAndStartupCheck(t *testing.T) {
 	v.e.Refresh()
 	x := newTester(t, v.e, 120, 42)
 
-	// 초기 자동 조사(showDialog=false): 성공 시 모달 창 없이 알림 메시지 출력, db2 는 접속불가로 분리
-	x.u.startCheck(false)
+	// 초기 자동 조사: 모달 창 없이 알림 메시지 출력, db2(Y)와 vm1(VM)은 제외되어 대상 4대
+	x.u.startCheck("초기", false)
 	x.job()
-	if x.u.dlg != nil || !strings.Contains(x.u.msg, "초기 조사 완료 · 대상 5대 · 접속 2대") {
+	if x.u.dlg != nil || !strings.Contains(x.u.msg, "초기 점검 완료 · 접속 2/4대") {
 		t.Fatalf("startup check: dlg=%v msg=%q", x.u.dlg, x.u.msg)
 	}
-	x.has("접속불가 1")
+	if db2 := host(t, v.e, "db2"); db2.Status != Done || db2.Checked {
+		t.Fatalf("db2 must stay Done and unchecked: %+v", db2)
+	}
 	x.u.msg = ""
 	x.u.draw()
 	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
 
-	// f: 상태 필터 순환 (fault -> unreach -> vm)
+	// f: 필터 모드 바 전환 (2 HW장애, 4 VM)
 	x.press("f")
-	x.has("상태:HW장애", "web1")
+	x.has("[필터]")
+	x.press("2")
+	x.has("구분:HW장애", "web1")
 	x.hasNot("db2")
-	x.press("f")
-	x.has("상태:접속불가", "db2")
-	x.hasNot("web1")
-	x.press("ㄹ") // 한글 입력 상태 f -> vm
-	x.has("상태:VM", "vm1")
-
-	// Esc 로 모든 필터 해제
+	x.press("4")
+	x.has("구분:VM", "vm1")
 	x.press(tcell.KeyEscape)
-	x.hasNot("상태:")
+	x.hasNot("[필터]")
+	x.press(tcell.KeyEscape)
+	x.hasNot("구분:")
 	x.has("web1", "db2", "vm1")
 
-	// / 검색 대화창
+	// 상시 노출 인라인 검색창: Enter 없이 실시간 필터링
 	x.press("/")
-	x.has("서버 목록 검색")
-	x.press("메인보드", tcell.KeyEnter)
+	x.press("메인보드")
 	x.has("검색:메인보드", "web1")
 	x.hasNot("db2")
 	x.press(tcell.KeyEscape)
-	x.hasNot("검색:")
+	if x.u.searchFocus {
+		t.Fatal("검색 포커스가 풀리지 않음")
+	}
+	x.press(tcell.KeyEscape)
+	x.hasNot("· 검색:")
 
-	// r 새로고침: servers.txt 변경 반영 + 점검 결과 창 출력
+	// r 새로고침: servers.txt 변경 반영 + 완료 모달 없이 p 로 확인
 	time.Sleep(20 * time.Millisecond)
 	v.write("servers.txt", testList+"2026-12-20\tR650\tDELL\tadded1\tweb\tA사업부\tOFF\tN\t추가됨\n")
 	x.press("r")
 	x.job()
-	x.has("점검 결과 · 이전 점검과 달라진 것", "대상 6대")
+	if x.u.dlg != nil {
+		t.Fatal("r 완료 후 강제 팝업이 뜨면 안 됨")
+	}
 	if _, ok := x.u.snap.Host("added1"); !ok {
 		t.Fatal("added1 이 r 새로고침으로 반영되지 않음")
 	}
+	x.press("p")
+	x.has("대상 5대")
+}
+
+func TestAutoMode2HourNoResetOnManual(t *testing.T) {
+	v := newEnv(t)
+	v.write("servers.txt", testList+
+		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tY\tVM 서버\tO\n")
+	v.e.Refresh()
+	x := newTester(t, v.e, 120, 42)
+	wantNext := v.now.Add(2 * time.Hour)
+	x.u.autoMode = true
+	x.u.nextAutoAt = wantNext
+	x.u.draw()
+	x.has("[자동2h]", "자동 "+wantNext.In(kst).Format("15:04"))
+
+	// 수동 r: 전체 미투입·비VM 조사(new1 포함, db2/vm1 제외), nextAutoAt 미초기화
+	x.press("r")
+	x.job()
+	if !x.u.nextAutoAt.Equal(wantNext) {
+		t.Fatalf("수동 r 이 자동 타이머를 초기화함: got %v want %v", x.u.nextAutoAt, wantNext)
+	}
+	if !host(t, v.e, "new1").Checked || host(t, v.e, "db2").Checked || host(t, v.e, "vm1").Checked {
+		t.Fatalf("target mismatch: new1=%+v db2=%+v vm1=%+v", host(t, v.e, "new1"), host(t, v.e, "db2"), host(t, v.e, "vm1"))
+	}
+	x.press("p")
+	x.has("대상 4대 (미투입·비VM)")
+	x.press(tcell.KeyEscape)
+
+	// 2시간 경과 후 자동 재조사: HW장애만 조사(new1/db2/vm1 제외), nextAutoAt +2h
+	v.write("up.txt", "web1\nweb2\n")
+	v.now = wantNext
+	if !x.u.maybeRunAuto(v.now) {
+		t.Fatal("자동 재조사가 시작되지 않음")
+	}
+	x.job()
+	if !x.u.nextAutoAt.Equal(wantNext.Add(2 * time.Hour)) {
+		t.Fatalf("nextAutoAt did not advance: %v", x.u.nextAutoAt)
+	}
+	if !host(t, v.e, "new1").Reach {
+		t.Fatal("자동 재조사가 서비스 전 서버(new1)를 덮어씀")
+	}
+	if !host(t, v.e, "web2").Reach {
+		t.Fatal("자동 재조사가 HW장애 서버(web2)를 갱신하지 않음")
+	}
+	x.press("p")
+	x.has("대상 3대 (HW장애)")
 }

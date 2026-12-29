@@ -38,7 +38,7 @@ func (e *Engine) ConfirmRequest() (string, error) {
 	defer l.Release()
 	var list []string
 	for _, h := range e.read().Hosts {
-		if h.Status == Ready {
+		if h.Status == TodayReady || h.Status == Ready {
 			list = append(list, fmt.Sprintf("- %s / %s %s, %s (%s, HT %s) / 서비스일자 %s / 접속 확인 %s", h.Host, h.Vendor, h.Model, h.BU, h.Job, h.HT, h.Date, h.SeenAt))
 		}
 	}
@@ -50,9 +50,6 @@ func (e *Engine) ConfirmRequest() (string, error) {
 
 // EDM 은 EDM 문서 끝의 3개 셀이다: 서비스 투입 여부, 인시던트명, 이관 일자.
 func EDM(h Host) []string {
-	if h.IDate != "" && h.Inc == "" {
-		return []string{"Y", NeedRecord, NeedRecord}
-	}
 	return []string{"Y", h.Inc, h.IDate}
 }
 
@@ -67,7 +64,7 @@ func ExcelText(list []Host) string {
 // ExcelChoice 는 e 키의 선택지다. one 은 선택 서버(완료일 때), today 는 오늘 기록.
 // 둘 다 있고 서로 다르면 화면에서 물어본다.
 func (s *Snapshot) ExcelChoice(selected string) (one *Host, today []Host) {
-	if h, ok := s.Host(selected); ok && (h.IsDone() || h.Status == Unreachable) {
+	if h, ok := s.Host(selected); ok && h.IsDone() {
 		one = &h
 	}
 	return one, s.filter(func(h Host) bool { return h.IDate == s.Today })
@@ -77,7 +74,7 @@ func (s *Snapshot) ExcelChoice(selected string) (one *Host, today []Host) {
 func (s *Snapshot) Summary(now time.Time) string {
 	out := []string{
 		"서버 이관 현황 (" + now.In(kst).Format("2006-01-02 15:04") + ")",
-		fmt.Sprintf("전체 %d대 · HW장애 %d대 · 접속불가 %d대 · 서비스 전 %d대", len(s.Hosts), s.Faults(), s.Count(Unreachable), s.Count(Plan)+s.Count(PlanOK)),
+		fmt.Sprintf("전체 %d대 · HW장애 %d대 · 서비스 전 %d대", len(s.Hosts), s.Faults(), s.Count(Plan)+s.Count(PlanOK)),
 		"",
 		"[상태별]",
 	}
@@ -89,11 +86,7 @@ func (s *Snapshot) Summary(now time.Time) string {
 		tail := "완료"
 		switch d.Rank {
 		case 0:
-			if d.Fault > 0 {
-				tail = fmt.Sprintf("장애 %d", d.Fault)
-			} else {
-				tail = fmt.Sprintf("불가 %d", d.Unreach)
-			}
+			tail = fmt.Sprintf("장애 %d", d.Fault)
 		case 1:
 			if rem := d.Total - d.Done; rem == d.VM {
 				tail = fmt.Sprintf("VM %d", d.VM)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -143,7 +144,7 @@ func (e *Engine) transact(change func(*State) error) (err error) {
 		st.Daily = map[string]map[string]int{}
 	}
 
-	rows, listOK := e.loadList(st)
+	rows, cl, listOK := e.loadList(st)
 	if listOK {
 		e.syncList(st, rows)
 	}
@@ -152,6 +153,16 @@ func (e *Engine) transact(change func(*State) error) (err error) {
 			changeFailed = true
 			e.stateStamp = stamp{} // 목록 반영이 저장되지 않았으므로 다음에 다시 읽는다
 			return err
+		}
+	}
+	if cl != nil {
+		if werr := e.applyListCleanup(cl.cleaned); werr != nil {
+			st.Log = append(st.Log, fmt.Sprintf("%s [목록] 중복 호스트 %d건 파일 정리 실패 (%s): %v", e.stamp(), len(cl.deduped), strings.Join(cl.deduped, ", "), werr))
+		} else {
+			st.Log = append(st.Log, fmt.Sprintf("%s [목록] 중복 호스트 %d건 정리 · 최신(하단) 행 유지 (%s)", e.stamp(), len(cl.deduped), strings.Join(cl.deduped, ", ")))
+			for _, h := range cl.deduped {
+				e.hist(st, h, "중복 호스트 정리 (하단 최신 행 유지)")
+			}
 		}
 	}
 	e.recordDaily(st)
@@ -189,6 +200,7 @@ func (e *Engine) syncList(st *State, rows []Row) {
 		before[r.Host] = true
 	}
 	first := st.Rows == nil
+	var added, removed []string
 	for _, r := range rows {
 		now[r.Host] = true
 		rec := st.Hosts[r.Host]
@@ -198,13 +210,19 @@ func (e *Engine) syncList(st *State, rows []Row) {
 		}
 		rec.Info = r
 		if !first && !before[r.Host] {
-			st.Log = append(st.Log, e.stamp()+" "+r.Host+" 목록에 추가")
+			added = append(added, r.Host)
 		}
 	}
 	for _, r := range st.Rows {
 		if !now[r.Host] {
-			st.Log = append(st.Log, e.stamp()+" "+r.Host+" 목록에서 삭제 (메모·이관 기록은 보관)")
+			removed = append(removed, r.Host)
 		}
+	}
+	if len(added) > 0 {
+		st.Log = append(st.Log, fmt.Sprintf("%s [목록] 추가 %d대 · %s", e.stamp(), len(added), strings.Join(added, ", ")))
+	}
+	if len(removed) > 0 {
+		st.Log = append(st.Log, fmt.Sprintf("%s [목록] 삭제 %d대 · %s (메모·이관 기록 보관)", e.stamp(), len(removed), strings.Join(removed, ", ")))
 	}
 	st.Rows = rows
 }

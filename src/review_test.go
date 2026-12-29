@@ -28,14 +28,14 @@ func TestDeadJumpKeepsState(t *testing.T) {
 	v.write("gossh", deadJumpGossh)
 	r := runCheck(t, v.e)
 	must(t, r.Err)
-	if r.Unknown != 4 || len(r.Off) != 0 || len(r.On) != 1 || strings.Contains(r.Text(), "시간 제한") ||
-		!strings.Contains(r.Text(), "점프 서버 접속 실패: dial tcp 10.0.0.9:22: no route to host\n결과가 없는 4대는") {
+	if r.Unknown != 3 || len(r.Off) != 0 || len(r.On) != 1 || strings.Contains(r.Text(), "시간 제한") ||
+		!strings.Contains(r.Text(), "점프 서버 접속 실패: dial tcp 10.0.0.9:22: no route to host\n결과가 없는 3대는") {
 		t.Fatalf("%+v\n%s", r, r.Text())
 	}
 	if !host(t, v.e, "web1").Reach || !host(t, v.e, "new1").Reach || !host(t, v.e, "web2").Reach {
 		t.Fatal("접속 상태가 바뀜")
 	}
-	if log := v.read("data/check.log"); !strings.Contains(log, "일부 미확인 대상 5 접속 3 미확인 4 (점프 서버 접속 실패") {
+	if log := v.read("data/check.log"); !strings.Contains(log, "일부 미확인 대상 4 접속 3 미확인 3 (점프 서버 접속 실패") {
 		t.Fatal(log)
 	}
 	l, err := v.e.LockCheck()
@@ -133,7 +133,7 @@ func TestCheckLogsSummaryOnly(t *testing.T) {
 	must(t, runCheck(t, v.e).Err)
 	h := host(t, v.e, "web1")
 	log := v.e.Snapshot().Log
-	if len(log) != n+1 || !strings.Contains(log[n], "수동 점검: 대상 5대") || h.Hist[len(h.Hist)-1] != "12-26 08:12 접속 확인" {
+	if len(log) != n+1 || !strings.Contains(log[n], "[점검] 접속 2/4대 · HW장애 3대 · 오늘가능 0대") || h.Hist[len(h.Hist)-1] != "12-26 08:12 접속 확인" {
 		t.Fatal(log, h.Hist)
 	}
 }
@@ -283,7 +283,12 @@ func TestRecordCancelledShown(t *testing.T) {
 	_, err := v.open("b").Record(nil, ParseRecord("app-c01 취소"))
 	must(t, err)
 	x.job()
+	if x.u.dlg != nil {
+		t.Fatal("HT 조사 완료 후 강제 팝업이 뜨면 안 됨")
+	}
+	x.press("p")
 	x.has("이관 기록이 취소되어 뺀 서버: app-c01", "서비스 가동요청드립니다", "app-b01|compute")
+	x.press(tcell.KeyEnter) // 코멘트 복사
 	if len(x.copies) != 1 || strings.Contains(x.copies[0], "app-c01|") || !strings.Contains(x.copies[0], "뺀 서버: app-c01") {
 		t.Fatal(x.copies)
 	}

@@ -25,14 +25,27 @@ type Row struct {
 
 var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
-// ParseList 는 시안의 parse 와 같다. 오류가 한 줄이라도 있으면 errs 를 돌려주고, 부른 쪽은 이전 목록을 그대로 둔다.
+// ParseList 는 목록 파일을 읽는다. 중복 hostname 은 가장 아래(최신) 행을 남긴다.
+// 오류가 한 줄이라도 있으면 errs 를 돌려주고, 부른 쪽은 이전 목록을 그대로 둔다.
 func ParseList(text string) (rows []Row, errs []string) {
+	rows, _, _, errs = ParseListDedup(text)
+	return rows, errs
+}
+
+// ParseListDedup 은 목록을 파싱하며 중복 hostname 을 하단(최신) 행 기준으로 정리한다.
+// 오류가 없고 중복이 있으면 cleaned 에 이전 중복 행만 제거한 원본 텍스트를 돌려준다.
+func ParseListDedup(text string) (rows []Row, deduped []string, cleaned string, errs []string) {
 	if !utf8.ValidString(text) {
-		return nil, []string{"파일이 UTF-8 이 아닙니다"}
+		return nil, nil, "", []string{"파일이 UTF-8 이 아닙니다"}
 	}
-	seen := map[string]bool{}
-	for i, line := range strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n") {
-		line = strings.TrimSuffix(line, "\r")
+	hasBOM := strings.HasPrefix(text, "\ufeff")
+	rawLines := strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n")
+	byHost := map[string]int{}
+	rowLine := []int{}
+	dropped := map[int]bool{}
+	dedupSeen := map[string]bool{}
+	for i, raw := range rawLines {
+		line := strings.TrimSuffix(raw, "\r")
 		if t := strings.TrimSpace(line); t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
@@ -84,11 +97,20 @@ func ParseList(text string) (rows []Row, errs []string) {
 		case strings.ContainsAny(r.Host, " []:/,") || strings.HasPrefix(r.Host, "-"):
 			// gossh 는 공백·쉼표·[] 를 여러 대상으로 풀고, 출력은 "호스트: 내용" 이다
 			bad("hostname 에 쓸 수 없는 문자가 있습니다: " + r.Host)
-		case seen[r.Host]:
-			bad("hostname 이 중복됩니다: " + r.Host)
 		default:
-			seen[r.Host] = true
-			rows = append(rows, r)
+			if prev, exists := byHost[r.Host]; exists {
+				dropped[rowLine[prev]] = true
+				rows[prev] = r
+				rowLine[prev] = i
+				if !dedupSeen[r.Host] {
+					dedupSeen[r.Host] = true
+					deduped = append(deduped, r.Host)
+				}
+			} else {
+				byHost[r.Host] = len(rows)
+				rows = append(rows, r)
+				rowLine = append(rowLine, i)
+			}
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
@@ -98,7 +120,19 @@ func ParseList(text string) (rows []Row, errs []string) {
 	if len(rows) == 0 && len(errs) == 0 {
 		errs = append(errs, "읽을 수 있는 서버가 없습니다")
 	}
-	return rows, errs
+	if len(errs) == 0 && len(deduped) > 0 {
+		out := make([]string, 0, len(rawLines)-len(dropped))
+		for i, raw := range rawLines {
+			if !dropped[i] {
+				out = append(out, raw)
+			}
+		}
+		cleaned = strings.Join(out, "\n")
+		if hasBOM {
+			cleaned = "\ufeff" + cleaned
+		}
+	}
+	return rows, deduped, cleaned, errs
 }
 
 // cmpText 는 대소문자를 무시하고 비교하고, 같으면 바이트 순서로 비교한다.

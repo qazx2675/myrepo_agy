@@ -3,14 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
 )
 
 // 한글 입력 상태에서 누른 키도 같은 자리의 영문 키로 받는다.
-var jamo = map[rune]rune{'ㅑ': 'i', 'ㅊ': 'c', 'ㄷ': 'e', 'ㄱ': 'r', 'ㅡ': 'm', 'ㅗ': 'h', 'ㅠ': 'b', 'ㅂ': 'q', 'ㄴ': 's', 'ㄹ': 'f'}
+var jamo = map[rune]rune{'ㅑ': 'i', 'ㅊ': 'c', 'ㄷ': 'e', 'ㄱ': 'r', 'ㅡ': 'm', 'ㅂ': 'q', 'ㄴ': 's', 'ㄹ': 'f', 'ㅔ': 'p'}
 
 func (u *ui) handle(ev tcell.Event) {
 	switch ev := ev.(type) {
@@ -34,9 +33,12 @@ func (u *ui) handle(ev tcell.Event) {
 			return
 		}
 		u.msg = ""
-		if u.dlg != nil {
+		switch {
+		case u.dlg != nil:
 			u.dlg.key(u, ev)
-		} else {
+		case u.searchFocus:
+			u.searchKey(ev)
+		default:
 			u.key(ev)
 		}
 	}
@@ -46,10 +48,13 @@ func (u *ui) handle(ev tcell.Event) {
 func (u *ui) paste(ev *tcell.EventKey) {
 	cr := u.lastCR
 	u.lastCR = ev.Key() == tcell.KeyEnter
-	if u.dlg == nil {
-		return
+	var ed *editor
+	switch {
+	case u.dlg != nil:
+		ed = u.dlg.editor()
+	case u.searchFocus:
+		ed = u.searchEd
 	}
-	ed := u.dlg.editor()
 	if ed == nil {
 		return
 	}
@@ -57,35 +62,76 @@ func (u *ui) paste(ev *tcell.EventKey) {
 	case tcell.KeyRune:
 		ed.insert(ev.Rune())
 	case tcell.KeyTab:
-		ed.insert('\t')
+		if u.dlg != nil {
+			ed.insert('\t')
+		}
 	case tcell.KeyEnter:
-		ed.insert('\n')
-	case tcell.KeyCtrlJ:
-		if !cr { // CRLF 는 한 번만
+		if u.dlg != nil {
 			ed.insert('\n')
+		}
+	case tcell.KeyCtrlJ:
+		if u.dlg != nil && !cr { // CRLF 는 한 번만
+			ed.insert('\n')
+		}
+	}
+	if u.searchFocus && u.dlg == nil {
+		u.search = strings.TrimSpace(u.searchEd.text())
+		u.resetSel()
+	}
+}
+
+func (u *ui) searchKey(ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape, tcell.KeyEnter:
+		u.searchFocus = false
+	default:
+		if u.searchEd.key(ev) {
+			u.search = strings.TrimSpace(u.searchEd.text())
+			u.resetSel()
 		}
 	}
 }
 
 func (u *ui) setFilter(date string) {
-	u.filter = date
+	if u.filter == date {
+		u.filter = ""
+	} else {
+		u.filter = date
+		u.handoverFilter = ""
+	}
 	u.resetSel()
 }
 
-func (u *ui) stepStatusFilter() {
-	at := 0
-	for i, f := range statusFilters {
-		if f == u.statusFilter {
-			at = i
-			break
-		}
+func (u *ui) setHandoverFilter(date string) {
+	if u.handoverFilter == date {
+		u.handoverFilter = ""
+	} else {
+		u.handoverFilter = date
+		u.filter = ""
 	}
-	u.statusFilter = statusFilters[(at+1)%len(statusFilters)]
 	u.resetSel()
-	if u.statusFilter == "" {
+}
+
+func (u *ui) setExactStatus(st Status) {
+	if u.exactStatus == st {
+		u.exactStatus = ""
+	} else {
+		u.exactStatus = st
+		u.statusFilter = ""
+	}
+	u.resetSel()
+}
+
+func (u *ui) setCategoryFilter(f string) {
+	u.statusFilter = f
+	if f != "" {
+		u.exactStatus = ""
+	}
+	u.resetSel()
+	if f == "" {
 		u.msg = "상태 필터 해제 (전체 보기)"
 	} else {
-		u.msg = fmt.Sprintf("상태 필터: %s (%d대)", StatusFilterLabel(u.statusFilter), len(u.vis))
+		u.msg = fmt.Sprintf("필터: %s (%d대)", StatusFilterLabel(f), len(u.vis))
 	}
 }
 
@@ -102,10 +148,59 @@ func (u *ui) stepDate(n int) {
 			at = i
 		}
 	}
-	u.setFilter(l[(at+n+len(l))%len(l)])
+	u.filter = l[(at+n+len(l))%len(l)]
+	u.handoverFilter = ""
+	u.resetSel()
+}
+
+func (u *ui) clearAllFilters() {
+	u.filter = ""
+	u.handoverFilter = ""
+	u.exactStatus = ""
+	u.statusFilter = ""
+	u.search = ""
+	u.searchEd = newEditor("", false)
+	u.searchFocus = false
+	u.resetSel()
+}
+
+func (u *ui) openProgress() {
+	u.dlg = &progressDlg{focus: 0}
+	if u.job != nil {
+		u.dlg.(*progressDlg).focus = 1 // '계속 보기 (Esc)' 기본 포커스
+	}
 }
 
 func (u *ui) key(ev *tcell.EventKey) {
+	if u.filterMode {
+		switch ev.Key() {
+		case tcell.KeyEscape:
+			u.filterMode = false
+		case tcell.KeyRune:
+			r := ev.Rune()
+			if j, ok := jamo[r]; ok {
+				r = j
+			}
+			switch r {
+			case 'f':
+				u.filterMode = false
+			case '1':
+				u.setCategoryFilter("")
+			case '2':
+				u.setCategoryFilter("fault")
+			case '3':
+				u.setCategoryFilter("today_ok")
+			case '4':
+				u.setCategoryFilter("vm")
+			case '5':
+				u.setCategoryFilter("plan")
+			case '6':
+				u.setCategoryFilter("done")
+			}
+		}
+		return
+	}
+
 	step := func(n int) {
 		if u.tab == 3 {
 			u.histTop += n
@@ -127,8 +222,7 @@ func (u *ui) key(ev *tcell.EventKey) {
 	case tcell.KeyEnd:
 		step(1 << 20)
 	case tcell.KeyEscape:
-		u.filter, u.statusFilter, u.search = "", "", ""
-		u.resetSel()
+		u.clearAllFilters()
 	case tcell.KeyEnter:
 		u.next()
 	case tcell.KeyRune:
@@ -144,14 +238,12 @@ func (u *ui) key(ev *tcell.EventKey) {
 		case ']':
 			u.stepDate(1)
 		case 'f':
-			u.stepStatusFilter()
+			u.filterMode = true
 		case '/':
-			u.dlg = &filterDlg{ed: newEditor(u.search, false)}
-		case 'h':
-			u.hideDone = !u.hideDone
-			u.resetSel()
-		case 'b':
-			u.block = !u.block
+			if u.tab == 3 {
+				u.tab = 1
+			}
+			u.searchFocus = true
 		case 'c':
 			u.request()
 		case 'e':
@@ -160,6 +252,8 @@ func (u *ui) key(ev *tcell.EventKey) {
 			u.openRecord("")
 		case 'r':
 			u.refresh()
+		case 'p':
+			u.openProgress()
 		case 'm':
 			u.memo()
 		case 's':
@@ -219,27 +313,42 @@ func (u *ui) lockCheck() (*CheckLock, string) {
 	return l, ""
 }
 
+// refresh 는 수동 재조사(r)다. --auto 모드에서도 자동 재조사 예정 시각(nextAutoAt)을 초기화하지 않는다.
 func (u *ui) refresh() {
 	u.reload()
-	u.startCheck(true)
+	u.startCheck("수동", false)
 }
 
-func (u *ui) startCheck(showDialog bool) {
+func (u *ui) startCheck(kind string, faultOnly bool) {
 	l, why := u.lockCheck()
 	if l == nil {
 		u.msg = why
 		return
 	}
-	u.startJob("점검", fmt.Sprintf(" · 대상 %d대", len(u.snap.Targets())), func(ctx context.Context) func() {
-		rep := u.e.RunCheck(ctx, l, "수동")
+	targets := u.snap.Targets()
+	if faultOnly {
+		targets = u.snap.FaultTargets()
+	}
+	note := fmt.Sprintf(" · 대상 %d대", len(targets))
+	if faultOnly {
+		note = fmt.Sprintf(" · HW장애 %d대", len(targets))
+	}
+	u.startJob(kind+" 점검", note, len(targets), func(ctx context.Context, j *job) func() {
+		rep := u.e.RunCheckMode(ctx, l, kind, faultOnly, func(done, total int, host string) {
+			j.setProgress(done, total, host)
+			u.notifyProgress()
+		})
 		return func() {
-			if showDialog || rep.Err != nil {
-				u.queue = append(u.queue, func() {
-					u.dlg = &textDlg{title: "점검 결과 · 이전 점검과 달라진 것", body: rep.Text(), buttons: []button{closeButton}}
-				})
+			u.lastJobTitle = kind + " 점검 결과"
+			u.lastJobBody = rep.Text()
+			u.lastJobTime = u.e.now().In(kst).Format("15:04")
+			u.lastJobCopy = nil
+			if rep.Err != nil {
+				u.msg = fmt.Sprintf("%s 점검 실패 · p 로 상세 보기", kind)
 				return
 			}
-			u.msg = fmt.Sprintf("초기 조사 완료 · 대상 %d대 · 접속 %d대", rep.Target, rep.OK)
+			todayOK := u.snap.Count(TodayReady)
+			u.msg = fmt.Sprintf("%s 점검 완료 · 접속 %d/%d대 · HW장애 %d대 · 오늘가능 %d대 · p 로 결과 보기", kind, rep.OK, rep.Target, u.snap.Faults(), todayOK)
 		}
 	})
 }
@@ -305,99 +414,25 @@ func (u *ui) next() {
 		return
 	}
 	switch h.Status {
-	case Need, Done:
+	case Done:
 		u.excelText([]Host{h})
 	case Plan, PlanOK:
 		u.msg = "서비스 전입니다. 서비스일자 다음 날부터 HW장애로 봅니다"
 	case VM:
 		u.msg = "VM 서버는 점검 대상에서 제외됩니다. 이관 완료는 i 로 기록하세요"
-	case Unreachable:
-		u.msg = "투입 완료 서버이나 접속 불가 상태입니다. r 로 다시 확인하세요"
 	case Down:
 		u.msg = "HW장애(접속 불가) 서버입니다. r 로 새로고침하세요"
-	case Ready:
-		l, err := u.e.LockHosts(h.Host)
-		if err != nil {
-			u.msg = err.Error()
-			return
-		}
-		u.dlg = &textDlg{title: "엔지니어 확인", body: h.Host + " 의 조치가 끝났다고 확인받았습니까?", locks: l, buttons: []button{
-			{"확인 완료", func(u *ui) {
-				err := u.e.ConfirmEngineer(l, h.Host)
-				u.closeDlg()
-				if err != nil {
-					u.msg = err.Error()
-				}
-			}},
-			{"아직 (Esc)", (*ui).closeDlg},
-		}}
-	case Incident:
-		u.ask()
+	case TodayReady, Ready:
+		u.openRecord(h.Host + " ")
 	}
-}
-
-// ask 는 인시던트 대기 서버 전체의 HT 를 조사하고, 모두 일치하면 가동 요청 코멘트를 출력한 뒤 인시던트명을 받는다.
-// 두 사람이 같은 요청을 만들지 않도록 처음부터 끝까지 수정 잠금을 가진다.
-func (u *ui) ask() {
-	waiting := func() (names []string) {
-		// 화면 목록과 같은 조건(서비스일자·상태·검색 필터)으로 고른다. 보이지 않는 서버에는 저장하지 않는다
-		for _, h := range FilterHosts(u.snap.Visible(u.filter, u.hideDone), u.statusFilter, u.search) {
-			if h.Status == Incident {
-				names = append(names, h.Host)
-			}
-		}
-		return names
-	}
-	names := waiting()
-	locks, err := u.e.LockHosts(names...)
-	if err != nil {
-		u.msg = err.Error()
-		return
-	}
-	u.reload() // 잠그기 직전에 다른 사용자가 저장했을 수 있다
-	if !slices.Equal(names, waiting()) {
-		locks.Release()
-		u.msg = "다른 사용자가 방금 상태를 바꿨습니다. 목록을 확인하고 다시 누르세요"
-		return
-	}
-	cl, why := u.lockCheck()
-	if cl == nil {
-		locks.Release()
-		u.msg = why
-		return
-	}
-	stop := func(u *ui) {
-		if u.job != nil {
-			u.job.cancel()
-		}
-		u.closeDlg()
-		u.msg = "HT 조사를 중단했습니다"
-	}
-	wait := &textDlg{title: askTitle(len(names)), body: fmt.Sprintf("%d대의 HT 를 조사하고 있습니다...", len(names)), locks: locks, esc: stop, buttons: []button{{"중단 (Esc)", stop}}}
-	u.dlg = wait
-	u.startJob("HT 조사", "", func(ctx context.Context) func() {
-		rep := u.e.RunHT(ctx, cl, names)
-		return func() {
-			if u.dlg != wait {
-				return // 중단했다
-			}
-			if rep.Text == "" {
-				u.closeDlg()
-				u.dlg = &textDlg{title: askTitle(len(names)), body: rep.Message(), buttons: []button{closeButton}}
-				return
-			}
-			d := &askDlg{hosts: names, comment: rep.Text, ed: newEditor("", false), locks: locks}
-			u.dlg = d
-			d.print(u)
-		}
-	})
 }
 
 func (u *ui) openRecord(text string) {
 	u.dlg = &recordDlg{ed: newEditor(text, true), locks: map[string]*HostLocks{}, dirty: true}
 }
 
-// showRecord 는 기록 결과를 보이고, 저장한 서버의 HT 를 조사해 결과를 채운다. left 는 다시 입력할 줄이다.
+// showRecord 는 기록 결과를 저장하고, 비-VM 서버의 HT 조사를 백그라운드로 실행한다.
+// 완료 시 강제 팝업을 띄우지 않으며, p 로 진행/결과 및 가동 요청 코멘트를 확인할 수 있다.
 func (u *ui) showRecord(res RecordResult, left string) {
 	var saved []string // 같은 서버를 두 번 쓴 입력도 한 번만 조사한다. VM 은 제외한다
 	seen := map[string]bool{}
@@ -411,53 +446,65 @@ func (u *ui) showRecord(res RecordResult, left string) {
 		}
 		saved = append(saved, name)
 	}
-	d := &textDlg{title: "이관 기록 결과"}
-	fill := func(tailText string, extra ...button) {
-		d.body = strings.Join(res.Text(u.snap), "\n")
-		if tailText != "" {
-			d.body += "\n\n" + tailText
-		}
-		d.buttons, d.focus = extra, 0
-		if left != "" {
-			d.buttons = append(d.buttons, button{"남은 줄 고쳐서 다시 입력", func(u *ui) { u.closeDlg(); u.openRecord(left) }})
-		}
-		d.buttons = append(d.buttons, closeButton)
-	}
-	u.dlg = d
+	summary := strings.Join(res.Text(u.snap), "\n")
 	if len(saved) == 0 {
-		fill("")
-		return
-	}
-	var run func(u *ui)
-	run = func(u *ui) {
-		retry := button{"HT 다시 조사", run}
-		cl, why := u.lockCheck()
-		if cl == nil {
-			fill("이관 기록은 저장했습니다. HT 는 조사하지 못했습니다: "+why, retry)
+		u.lastJobTitle = "이관 기록 결과"
+		u.lastJobBody = summary
+		u.lastJobTime = u.e.now().In(kst).Format("15:04")
+		u.lastJobCopy = nil
+		if left != "" {
+			u.dlg = &textDlg{title: "이관 기록 결과 (미입력 줄 있음)", body: summary, buttons: []button{
+				{"남은 줄 고쳐서 다시 입력", func(u *ui) { u.closeDlg(); u.openRecord(left) }},
+				closeButton,
+			}}
 			return
 		}
-		u.startJob("HT 조사", "", func(ctx context.Context) func() {
-			rep := u.e.RunRecordHT(ctx, cl, saved)
-			return func() {
-				if rep.Text == "" {
-					fill(rep.Message(), retry)
-				} else {
-					var note []string
-					if n := rep.Note(); n != "" {
-						note = []string{n}
-					}
-					show := func(u *ui) { u.copyText("ask", "서비스 가동 요청 코멘트", note, rep.Text, nil) }
-					fill(strings.Join(append(note, rep.Text), "\n\n"), button{"코멘트 출력 (복사용)", show})
-					if u.dlg == d {
-						show(u)
-					}
-				}
-				if u.dlg != d { // 닫았으면 다른 화면이 끝난 뒤 보인다
-					u.queue = append(u.queue, func() { u.dlg = d })
-				}
-			}
-		})
-		fill(fmt.Sprintf("%d대의 HT 를 조사하고 있습니다... (닫아도 계속하고, 끝나면 결과를 보입니다)", len(saved)))
+		u.msg = fmt.Sprintf("이관 기록 %d건 처리됨 · p 로 결과 보기", len(res.Lines))
+		return
 	}
-	run(u)
+	cl, why := u.lockCheck()
+	if cl == nil {
+		u.lastJobTitle = "이관 기록 결과 (HT 조사 대기)"
+		u.lastJobBody = summary + "\n\nHT 는 조사하지 못했습니다: " + why
+		u.lastJobTime = u.e.now().In(kst).Format("15:04")
+		u.lastJobCopy = nil
+		u.msg = "이관 기록 저장됨 · HT 조사 불가: " + why + " (p 보기)"
+		return
+	}
+	u.lastJobTitle = "이관 기록 결과"
+	u.lastJobBody = summary
+	u.lastJobTime = u.e.now().In(kst).Format("15:04")
+	u.lastJobCopy = nil
+	u.startJob("HT 조사", fmt.Sprintf(" · 대상 %d대", len(saved)), len(saved), func(ctx context.Context, j *job) func() {
+		rep := u.e.RunRecordHTWithProgress(ctx, cl, saved, func(done, total int, host string) {
+			j.setProgress(done, total, host)
+			u.notifyProgress()
+		})
+		return func() {
+			body := strings.Join(res.Text(u.snap), "\n")
+			u.lastJobTitle = "이관 기록 · HT 조사 결과"
+			u.lastJobTime = u.e.now().In(kst).Format("15:04")
+			if rep.Text == "" {
+				u.lastJobBody = body + "\n\n" + rep.Message()
+				u.lastJobCopy = nil
+				u.msg = "HT 조사 완료 · p 로 결과 보기"
+			} else {
+				var note []string
+				if n := rep.Note(); n != "" {
+					note = []string{n}
+				}
+				u.lastJobBody = body + "\n\n" + strings.Join(append(note, rep.Text), "\n\n")
+				u.lastJobCopy = func(u *ui) { u.copyText("ask", "서비스 가동 요청 코멘트", note, rep.Text, nil) }
+				u.msg = "HT 조사 완료 · p 로 결과/코멘트 복사"
+			}
+		}
+	})
+	if left != "" {
+		u.dlg = &textDlg{title: "이관 기록 결과 (미입력 줄 있음)", body: summary + "\n\nHT 조사는 백그라운드에서 진행 중입니다 (p 보기).", buttons: []button{
+			{"남은 줄 고쳐서 다시 입력", func(u *ui) { u.closeDlg(); u.openRecord(left) }},
+			closeButton,
+		}}
+		return
+	}
+	u.msg = fmt.Sprintf("이관 %d대 저장됨 · HT 조사 백그라운드 실행 중 (p 보기)", len(saved))
 }
