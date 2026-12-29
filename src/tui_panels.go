@@ -334,6 +334,9 @@ func (u *ui) drawGauge(c *canvas) {
 	c.put(bx+bw-7, 2, "접속", cDim)
 	c.put(min(bx+bw-7, bx+bw-2-width(reach)), 3, reach, cWhite, bold)
 	names, gap := []string{"서비스완료", "HW장애", "서비스 전"}, 2
+	if s.Count(VM) > 0 {
+		names[2] = "전·VM"
+	}
 	nums := []string{fmt.Sprint(done), fmt.Sprint(bad), fmt.Sprint(rest)}
 	digits := len(nums[0]) + len(nums[1]) + len(nums[2])
 	if digits > 6 { // 대수가 길면 줄인다. 안쪽은 45칸이다
@@ -450,7 +453,11 @@ func (u *ui) drawDates(c *canvas) {
 		case 0:
 			c.put(39+e, y, fmt.Sprintf("장애 %d", d.Fault), cRed, o)
 		case 1:
-			c.put(39+e, y, fmt.Sprintf("예정 %d", d.Total-d.Done), cDim, o)
+			if rem := d.Total - d.Done; rem == d.VM {
+				c.put(39+e, y, fmt.Sprintf("VM %d", d.VM), cDim, o)
+			} else {
+				c.put(39+e, y, fmt.Sprintf("예정 %d", rem), cDim, o)
+			}
 		default:
 			c.put(39+e, y, "완료", cDone, o)
 		}
@@ -501,7 +508,7 @@ func (u *ui) drawVendors(c *canvas) {
 			i = 0
 		case h.Fault():
 			i = 1
-		case h.Reach:
+		case h.Status == PlanOK:
 			i = 3
 		}
 		by[k].n[i]++
@@ -698,7 +705,7 @@ func (u *ui) drawList(c *canvas, x, y, w, h int) {
 		if v.Memo != "" {
 			name = cut(name, hw-3) + " *"
 		}
-		if v.IsDone() || v.Status == Plan {
+		if v.IsDone() || v.Status == Plan || v.Status == VM {
 			nameFg, dayFg = cDim, cDim
 		}
 		if v.IsDone() {
@@ -716,6 +723,8 @@ func (u *ui) drawList(c *canvas, x, y, w, h int) {
 		xx = c.put(xx, yy, pad(v.Job, jw), cDim, o)
 		xx = c.put(xx, yy, pad(v.BU, bw), cDim, o)
 		switch {
+		case v.VM:
+			c.put(xx, yy, v.HT, cDim, o)
 		case v.HTBad():
 			c.put(xx, yy, v.HT+"≠"+v.HTReal, cRed, opt{o.bg, true})
 		case v.HTReal == "?":
@@ -756,13 +765,19 @@ func (u *ui) drawDetail(c *canvas, x, y, w, h int) {
 		htFg = cRed
 	}
 	reach := "불가"
-	if v.Reach {
+	if v.VM {
+		reach = "점검 제외 (VM)"
+	} else if v.Reach {
 		reach = strings.TrimSpace("가능 " + v.SeenAt)
+	}
+	vmText := "-"
+	if v.VM {
+		vmText = "O"
 	}
 	items := []item{
 		{"hostname", v.Host, cWhite}, {"서비스일자", v.Date + " " + DPlus(u.snap.Today, v.Date), u.dcolor[v.Date]},
 		{"VENDOR/모델", v.Vendor + " / " + v.Model, cFg}, {"job / 사업부", v.Job + " / " + v.BU, cFg},
-		{"HT", v.HTText(), htFg}, {"투입(목록)", v.YN, cFg}, {"상태", v.Status.Full(), statusColor[v.Status]},
+		{"HT", v.HTText(), htFg}, {"투입(목록)", v.YN, cFg}, {"VM여부", vmText, cFg}, {"상태", v.Status.Full(), statusColor[v.Status]},
 		{"접속 확인", reach, cFg}, {"인시던트명", inc, recFg}, {"이관 일자", idate, recFg}, {"비고(목록)", orDash(v.Note), cFg},
 	}
 	// 메모는 두 줄까지. 다른 사용자가 수정 중이면 둘째 줄에 그 표시가 온다
@@ -771,7 +786,7 @@ func (u *ui) drawDetail(c *canvas, x, y, w, h int) {
 	if by != "" || v.Memo != "" && len(memo) > 1 {
 		tailRows = 2
 	}
-	for _, k := range []string{"투입(목록)", "job / 사업부", "HT", "VENDOR/모델", "서비스일자", "비고(목록)", "접속 확인", "이관 일자"} {
+	for _, k := range []string{"투입(목록)", "VM여부", "job / 사업부", "HT", "VENDOR/모델", "서비스일자", "비고(목록)", "접속 확인", "이관 일자"} {
 		if len(items)+tailRows <= h-2 {
 			break
 		}

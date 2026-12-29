@@ -19,16 +19,17 @@ const (
 	Incident Status = "incident"
 	Plan     Status = "plan"
 	PlanOK   Status = "planok"
+	VM       Status = "vm"
 	Need     Status = "need"
 	Done     Status = "done"
 )
 
 // Statuses 는 '상태별 대수' 표의 순서다.
-var Statuses = []Status{Down, Ready, Incident, Plan, PlanOK, Need, Done}
+var Statuses = []Status{Down, Ready, Incident, Plan, PlanOK, VM, Need, Done}
 
-var statusShort = map[Status]string{Down: "X 접속불가", Ready: "! 확인필요", Incident: "> 인시대기", Plan: "- 전 접속불가", PlanOK: "+ 전 접속가능", Need: "v 완료(기록필요)", Done: "v 완료"}
-var statusFull = map[Status]string{Down: "접속 불가", Ready: "확인 필요", Incident: "인시던트 대기", Plan: "전 접속불가", PlanOK: "전 접속가능", Need: "완료(기록필요)", Done: "완료"}
-var statusRank = map[Status]float64{Down: 0, Ready: 1, Incident: 2, Plan: 3, PlanOK: 3.5, Need: 4, Done: 5}
+var statusShort = map[Status]string{Down: "X 접속불가", Ready: "! 확인필요", Incident: "> 인시대기", Plan: "- 전 접속불가", PlanOK: "+ 전 접속가능", VM: "- VM(제외)", Need: "v 완료(기록필요)", Done: "v 완료"}
+var statusFull = map[Status]string{Down: "접속 불가", Ready: "확인 필요", Incident: "인시던트 대기", Plan: "전 접속불가", PlanOK: "전 접속가능", VM: "VM(점검제외)", Need: "완료(기록필요)", Done: "완료"}
+var statusRank = map[Status]float64{Down: 0, Ready: 1, Incident: 2, Plan: 3, PlanOK: 3.5, VM: 3.8, Need: 4, Done: 5}
 
 func (s Status) Short() string { return statusShort[s] }
 func (s Status) Full() string  { return statusFull[s] }
@@ -85,6 +86,8 @@ func statusOf(r Row, d HostData, today string) Status {
 			return Need
 		}
 		return Done
+	case r.VM:
+		return VM
 	case days(today, r.Date) < 1:
 		if d.Reach {
 			return PlanOK
@@ -98,10 +101,14 @@ func statusOf(r Row, d HostData, today string) Status {
 	return Down
 }
 
-func (h Host) HTBad() bool { return (h.HTReal == "ON" || h.HTReal == "OFF") && h.HTReal != h.HT }
+func (h Host) HTBad() bool {
+	return !h.VM && (h.HTReal == "ON" || h.HTReal == "OFF") && h.HTReal != h.HT
+}
 
 func (h Host) HTText() string {
 	switch {
+	case h.VM:
+		return h.HT + " (점검 제외)"
 	case h.HTReal == "":
 		return h.HT + " (미조사)"
 	case h.HTReal == "?":
@@ -112,8 +119,8 @@ func (h Host) HTText() string {
 	return h.HT + " · 일치"
 }
 
-// target 은 점검 대상인지다. 서비스일자 전·당일은 모두, 지난 일자는 HW장애만.
-func (h Host) target(today string) bool { return days(today, h.Date) < 1 || h.Fault() }
+// target 은 점검 대상인지다. VM 은 제외하고, 서비스일자 전·당일은 모두, 지난 일자는 HW장애만.
+func (h Host) target(today string) bool { return !h.VM && (days(today, h.Date) < 1 || h.Fault()) }
 
 // Snapshot 은 한 시점의 화면 자료다. 만든 뒤에는 바뀌지 않는다.
 type Snapshot struct {
@@ -197,8 +204,8 @@ func (s *Snapshot) Dates() []string {
 
 // DateStat 은 '서비스 일자별 진행' 한 줄이다. Rank 0 장애 있음, 1 예정 있음, 2 모두 완료.
 type DateStat struct {
-	Date                     string
-	Total, Done, Fault, Rank int
+	Date                         string
+	Total, Done, Fault, VM, Rank int
 }
 
 // DateStats 는 HW장애 일자 → 서비스 전 → 모두 완료 순서다.
@@ -216,6 +223,9 @@ func (s *Snapshot) DateStats() []DateStat {
 			}
 			if h.Fault() {
 				st.Fault++
+			}
+			if h.Status == VM {
+				st.VM++
 			}
 		}
 		if st.Fault > 0 {

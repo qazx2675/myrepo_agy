@@ -218,7 +218,7 @@ func other(t *testing.T, path string) func() {
 func TestMainScreen(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
 	t.Log("\n" + x.dump())
-	x.has("srv_handover v1.1.2", " 1 현황   2 서버 목록   3 이력 ", "전체 21 · HW장애 11 · 서비스 전 3  ! 확인 필요 3  HT 불일치 1",
+	x.has("srv_handover v1.2.0", " 1 현황   2 서버 목록   3 이력 ", "전체 21 · HW장애 11 · 서비스 전 3  ! 확인 필요 3  HT 불일치 1",
 		"상태별 대수", "2026년 12월", "점검 08:00 · 다음 14:00", "! 12-25 16:30 누락", "7/14", "■ 2026-12-05  (D+21)  완료 4/6", "app-a01", "■ 서비스완료 7", "오늘 11대")
 	// 모든 줄이 120칸 이하이고 상자 오른쪽 선이 같은 칸에 있다 (한글 줄맞춤)
 	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
@@ -908,4 +908,49 @@ func TestDrawPerf500(t *testing.T) {
 	x.u.draw()
 	t.Logf("500줄 붙여넣기와 잠금: %v", time.Since(start))
 	x.has("500줄")
+}
+
+func TestTUIVM(t *testing.T) {
+	v := newEnv(t)
+	v.write("servers.txt", testList+
+		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tN\tVM 서버\tO\n")
+	v.e.Refresh()
+
+	x := newTester(t, v.e, 120, 42)
+	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
+	x.has("VM(점검제외)", "- VM(제외)", "VM 1", "전·VM")
+	x.press("2")
+	x.sel("vm1")
+	x.has("VM여부", "점검 제외 (VM)", "OFF (점검 제외)")
+	x.press(tcell.KeyEnter)
+	x.has("VM 서버는 점검 대상에서 제외됩니다")
+
+	sum := x.u.snap.Summary(v.now)
+	if !strings.Contains(sum, "VM(점검제외) 1대") || !strings.Contains(sum, "2026-12-20 D+6 0/1 VM 1") {
+		t.Fatalf("unexpected summary:\n%s", sum)
+	}
+
+	// 낮은 창(120x30)에서도 아래 테두리가 깨지지 않는다
+	x.scr.SetSize(120, 30)
+	x.event(tcell.NewEventResize(120, 30))
+	x.press("1")
+	lines := strings.Split(x.dump(), "\n")
+	if b := strings.TrimRight(lines[28], " "); !strings.HasSuffix(b, "┘") && !strings.HasSuffix(b, "╯") {
+		t.Fatalf("120x30 아래 테두리가 덮임: %q\n%s", b, x.dump())
+	}
+
+	// VM 만 이관 기록: gossh 없이 즉시 완료 처리
+	v.e.Cfg.Gossh = "/nonexistent"
+	x.scr.SetSize(120, 42)
+	x.event(tcell.NewEventResize(120, 42))
+	x.press("i")
+	x.paste("vm1 INC-VM1")
+	x.press(tcell.KeyCtrlS)
+	if x.u.job != nil {
+		t.Fatal("VM 만 기록했는데 HT 조사 작업이 시작됨")
+	}
+	x.has("vm1: 완료 · HT OFF (점검 제외)")
+	if h := host(t, v.e, "vm1"); h.Status != Done || h.Inc != "INC-VM1" {
+		t.Fatalf("vm1 status after record: %+v", h)
+	}
 }

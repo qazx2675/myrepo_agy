@@ -91,7 +91,11 @@ func (s *Snapshot) Summary(now time.Time) string {
 		case 0:
 			tail = fmt.Sprintf("장애 %d", d.Fault)
 		case 1:
-			tail = fmt.Sprintf("예정 %d", d.Total-d.Done)
+			if rem := d.Total - d.Done; rem == d.VM {
+				tail = fmt.Sprintf("VM %d", d.VM)
+			} else {
+				tail = fmt.Sprintf("예정 %d", rem)
+			}
 		}
 		out = append(out, fmt.Sprintf("%s %s %d/%d %s", d.Date, DPlus(s.Today, d.Date), d.Done, d.Total, tail))
 	}

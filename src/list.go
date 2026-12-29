@@ -20,6 +20,7 @@ type Row struct {
 	HT     string `json:"ht"` // ON | OFF
 	YN     string `json:"yn"` // 투입여부 Y | N
 	Note   string `json:"note"`
+	VM     bool   `json:"vm,omitempty"` // VM여부 O
 }
 
 var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
@@ -43,21 +44,22 @@ func ParseList(text string) (rows []Row, errs []string) {
 		for j := range f {
 			f[j] = strings.TrimSpace(f[j])
 		}
-		for len(f) > 9 && f[len(f)-1] == "" {
+		for len(f) > 10 && f[len(f)-1] == "" {
 			f = f[:len(f)-1]
 		}
 		if strings.HasPrefix(f[0], "서비스") {
 			continue
 		}
 		bad := func(msg string) { errs = append(errs, fmt.Sprintf("%d번째 줄: %s", i+1, msg)) }
-		if len(f) < 8 || len(f) > 9 {
-			bad(fmt.Sprintf("열이 8개 또는 9개여야 합니다 (%d개)", len(f)))
+		if len(f) < 8 || len(f) > 10 {
+			bad(fmt.Sprintf("열이 8개~10개여야 합니다 (%d개)", len(f)))
 			continue
 		}
-		if len(f) == 8 {
+		for len(f) < 10 {
 			f = append(f, "")
 		}
-		r := Row{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]}
+		vmRaw := strings.ToUpper(f[9])
+		r := Row{f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], vmRaw == "O"}
 		r.Date = strings.NewReplacer(".", "-", "/", "-").Replace(r.Date)
 		r.HT, r.YN = strings.ToUpper(r.HT), strings.ToUpper(r.YN)
 		empty := 0
@@ -77,6 +79,8 @@ func ParseList(text string) (rows []Row, errs []string) {
 			bad("HT 는 ON 또는 OFF 입니다")
 		case r.YN != "Y" && r.YN != "N":
 			bad("투입여부는 Y 또는 N 입니다")
+		case vmRaw != "" && vmRaw != "O" && vmRaw != "X" && vmRaw != "N":
+			bad("VM여부는 O, X 또는 빈칸이어야 합니다")
 		case strings.ContainsAny(r.Host, " []:/,") || strings.HasPrefix(r.Host, "-"):
 			// gossh 는 공백·쉼표·[] 를 여러 대상으로 풀고, 출력은 "호스트: 내용" 이다
 			bad("hostname 에 쓸 수 없는 문자가 있습니다: " + r.Host)

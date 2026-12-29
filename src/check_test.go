@@ -246,3 +246,65 @@ func TestHTAndTexts(t *testing.T) {
 		t.Fatal(p1, p2)
 	}
 }
+
+func TestCheckAndHTSkipVM(t *testing.T) {
+	v := newEnv(t)
+	v.write("servers.txt", testList+
+		"2026-12-12\tVM\tVMWARE\tvm-past\tweb\tA사업부\tOFF\tN\tVM 서버\tO\n"+
+		"2026-12-28\tVM\tVMWARE\tvm-future\tweb\tA사업부\tON\tN\t신규 VM\tO\n")
+	v.write("up.txt", "web1\nnew1\nvm-past\nvm-future\n")
+	v.e.Refresh()
+
+	r := runCheck(t, v.e)
+	must(t, r.Err)
+	if r.Target != 4 || r.OK != 2 {
+		t.Fatalf("unexpected counts: %+v", r)
+	}
+	args := v.read("args")
+	if strings.Contains(args, "vm-past") || strings.Contains(args, "vm-future") {
+		t.Fatalf("VM included in args: %s", args)
+	}
+	for _, name := range []string{"vm-past", "vm-future"} {
+		h := host(t, v.e, name)
+		if h.Status != VM || h.Reach || h.HTReal != "" || h.Fault() {
+			t.Fatalf("%s: %+v", name, h)
+		}
+	}
+	if v.e.Snapshot().Faults() != 3 {
+		t.Fatalf("faults=%d want 3", v.e.Snapshot().Faults())
+	}
+	req, err := v.e.ConfirmRequest()
+	must(t, err)
+	if strings.Contains(req, "vm-past") || strings.Contains(req, "vm-future") {
+		t.Fatalf("VM in confirm request: %s", req)
+	}
+
+	// 혼합 HT 조사: web1 만 조사하고 vm-past 는 제외
+	l, err := v.e.LockCheck()
+	must(t, err)
+	hr := v.e.RunHT(context.Background(), l, []string{"web1", "vm-past"})
+	if hr.Err != nil || !strings.Contains(hr.Text, "web1|web") || strings.Contains(hr.Text, "vm-past") ||
+		len(hr.VMSkip) != 1 || hr.VMSkip[0] != "vm-past" || !strings.Contains(hr.Note(), "vm-past") {
+		t.Fatalf("mixed RunHT: %+v", hr)
+	}
+	if h := host(t, v.e, "vm-past"); h.HTReal != "" {
+		t.Fatalf("vm-past HTReal mutated: %+v", h)
+	}
+
+	// VM 만 HT 조사: gossh 를 부르지 않고 성공
+	v.e.Cfg.Gossh = "/nonexistent"
+	l, err = v.e.LockCheck()
+	must(t, err)
+	hr = v.e.RunHT(context.Background(), l, []string{"vm-past"})
+	if hr.Err != nil || hr.Text != "" || len(hr.VMSkip) != 1 || hr.VMSkip[0] != "vm-past" || !strings.Contains(hr.Message(), "vm-past") {
+		t.Fatalf("vm-only RunHT: %+v", hr)
+	}
+
+	// VM 만 있는 목록 점검: gossh 를 부르지 않고 대상 0
+	v.write("servers.txt", "2026-12-12\tVM\tVMWARE\tvm-only\tweb\tA사업부\tOFF\tN\t\tO\n")
+	v.e.Refresh()
+	r = runCheck(t, v.e)
+	if r.Err != nil || r.Target != 0 || r.OK != 0 {
+		t.Fatalf("vm-only RunCheck: %+v", r)
+	}
+}

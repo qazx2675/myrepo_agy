@@ -189,7 +189,7 @@ type CheckReport struct {
 }
 
 // listFormat 은 목록 오류 안내에 붙이는 servers.txt 양식이다.
-const listFormat = "서비스일자, 모델, 벤더, hostname, 업무, 사업부, HT(ON|OFF), 투입여부(Y|N), 비고(생략 가능)"
+const listFormat = "서비스일자, 모델, 벤더, hostname, 업무, 사업부, HT(ON|OFF), 투입여부(Y|N), 비고(생략 가능), VM여부(O|X, 생략 가능)"
 
 // listError 는 목록 파일에 오류가 있어 점검을 중단한 것이다. 이전 목록은 점검하지 않는다.
 type listError []string
@@ -213,7 +213,7 @@ func (l listError) text() string {
 		"아래 양식에 맞게 고친 뒤 다시 점검하세요.",
 		"  "+listFormat,
 		"  구분은 탭 또는 쉼표, 저장은 UTF-8",
-		"  예) 2026-12-01,R650,DELL,example-web01,웹,A사업부,OFF,N"), "\n")
+		"  예) 2026-12-01,R650,DELL,example-web01,웹,A사업부,OFF,N,,O"), "\n")
 }
 
 func (r CheckReport) Text() string {
@@ -293,7 +293,7 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 		today, at := e.today(), e.stamp()
 		for _, name := range names {
 			rec, ok := inList(st, name)
-			if !ok {
+			if !ok || rec.Info.VM {
 				continue
 			}
 			rep.Target++
@@ -342,20 +342,25 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 
 // HTReport 는 HT 조사와 서비스 가동 요청 코멘트다.
 type HTReport struct {
-	Hosts []string
-	Text  string   // 모두 일치할 때만 있다
-	Bad   []string // 일치하지 않거나 확인하지 못한 서버 "host: HT ..."
-	Skip  []string // 조사하는 사이 이관 기록이 취소되어 뺀 서버
-	Why   string   // 확인하지 못한 이유 (점프 서버 접속 실패 ...)
-	Err   error    // 조사 실패. 상태를 바꾸지 않았다
+	Hosts  []string
+	Text   string   // 모두 일치할 때만 있다
+	Bad    []string // 일치하지 않거나 확인하지 못한 서버 "host: HT ..."
+	Skip   []string // 조사하는 사이 이관 기록이 취소되어 뺀 서버
+	VMSkip []string // VM 서버라 HT 조사에서 제외한 서버
+	Why    string   // 확인하지 못한 이유 (점프 서버 접속 실패 ...)
+	Err    error    // 조사 실패. 상태를 바꾸지 않았다
 }
 
 // Note 는 뺀 서버 안내다. 없으면 "".
 func (r HTReport) Note() string {
-	if len(r.Skip) == 0 {
-		return ""
+	var out []string
+	if len(r.Skip) > 0 {
+		out = append(out, "이관 기록이 취소되어 뺀 서버: "+strings.Join(r.Skip, ", "))
 	}
-	return "이관 기록이 취소되어 뺀 서버: " + strings.Join(r.Skip, ", ")
+	if len(r.VMSkip) > 0 {
+		out = append(out, "VM 서버는 HT 조사에서 제외했습니다: "+strings.Join(r.VMSkip, ", "))
+	}
+	return strings.Join(out, "\n")
 }
 
 // Message 는 코멘트를 만들지 않은 이유다.
@@ -391,18 +396,20 @@ func (e *Engine) RunRecordHT(ctx context.Context, l *CheckLock, hosts []string) 
 func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, recorded bool) (rep HTReport) {
 	defer l.Release()
 	s := e.read()
-	var names, skip []string
+	var names, skip, vmSkip []string
 	for _, n := range hosts {
 		h, ok := s.Host(n)
 		switch {
 		case ok && recorded && h.IDate == "":
 			skip = append(skip, n)
+		case ok && h.VM:
+			vmSkip = append(vmSkip, n)
 		case ok:
 			names = append(names, n)
 		}
 	}
-	if len(names) == 0 && len(skip) > 0 {
-		rep.Skip = skip
+	if len(names) == 0 && (len(skip) > 0 || len(vmSkip) > 0) {
+		rep.Skip, rep.VMSkip = skip, vmSkip
 		return rep
 	}
 	if len(names) == 0 {
@@ -416,7 +423,7 @@ func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, record
 	}
 	var list []string
 	err = e.apply(func(st *State) error {
-		rep, list = HTReport{Skip: slices.Clone(skip), Why: p.why}, nil
+		rep, list = HTReport{Skip: slices.Clone(skip), VMSkip: slices.Clone(vmSkip), Why: p.why}, nil
 		for _, name := range names {
 			rec, ok := inList(st, name)
 			if !ok {
@@ -424,6 +431,10 @@ func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, record
 			}
 			if recorded && rec.IDate == "" { // 조사하는 동안 취소했다
 				rep.Skip = append(rep.Skip, name)
+				continue
+			}
+			if rec.Info.VM { // 조사하는 동안 VM 으로 바뀌었다
+				rep.VMSkip = append(rep.VMSkip, name)
 				continue
 			}
 			rep.Hosts = append(rep.Hosts, name)

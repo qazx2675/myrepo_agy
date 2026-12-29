@@ -15,12 +15,14 @@ func TestParseList(t *testing.T) {
 		{"쉼표, 8열, 소문자", ok, 1, ""},
 		{"탭, 비고에 쉼표, 빈 끝 열", "2026.12.12\tM1\tDELL\th1\tweb\tA\tON\tY\ta,b\t\t\r\n", 1, ""},
 		{"머리글·주석·BOM", "\ufeff서비스일자,a\n# x\n\n" + ok, 1, ""},
-		{"열 부족", "2026-12-12,M1,DELL", 0, "1번째 줄: 열이 8개 또는 9개여야 합니다 (3개)"},
+		{"열 부족", "2026-12-12,M1,DELL", 0, "1번째 줄: 열이 8개~10개여야 합니다 (3개)"},
+		{"열 초과", "2026-12-12,M1,DELL,h1,web,A,ON,N,note,O,extra", 0, "1번째 줄: 열이 8개~10개여야 합니다 (11개)"},
 		{"빈 열", "2026-12-12,M1,,h1,web,A,ON,N", 0, "1번째 줄: 3번째 열이 비어 있습니다"},
 		{"날짜 형식", "12-12,M1,DELL,h1,web,A,ON,N", 0, "서비스일자는"},
 		{"없는 날짜", "2026-02-30,M1,DELL,h1,web,A,ON,N", 0, "서비스일자는"},
 		{"HT", "2026-12-12,M1,DELL,h1,web,A,O,N", 0, "HT 는 ON 또는 OFF"},
 		{"투입", "2026-12-12,M1,DELL,h1,web,A,ON,X", 0, "투입여부는"},
+		{"VM여부 오류", "2026-12-12,M1,DELL,h1,web,A,ON,N,,Y", 0, "VM여부는"},
 		{"중복", ok + "\n" + ok, 1, "2번째 줄: hostname 이 중복됩니다: h1"},
 		{"hostname 문자", "2026-12-12,M1,DELL,h[1-3],web,A,ON,N", 0, "쓸 수 없는 문자"},
 		{"hostname 쉼표", "2026-12-12\tM1\tDELL\th1,h2\tweb\tA\tON\tN", 0, "쓸 수 없는 문자"},
@@ -31,6 +33,26 @@ func TestParseList(t *testing.T) {
 		joined := strings.Join(errs, "|")
 		if len(rows) != c.rows || (c.err == "") != (len(errs) == 0) || !strings.Contains(joined, c.err) {
 			t.Errorf("%s: rows=%d errs=%q", c.name, len(rows), joined)
+		}
+	}
+}
+
+func TestParseListVM(t *testing.T) {
+	for _, c := range []struct {
+		name, in string
+		wantVM   bool
+	}{
+		{"대문자 O", "2026-12-12\tM1\tDELL\tv1\tweb\tA\tON\tN\t비고\tO", true},
+		{"소문자 o + 빈 비고", "2026-12-12\tM1\tDELL\tv2\tweb\tA\tON\tN\t\to", true},
+		{"X", "2026-12-12\tM1\tDELL\tv3\tweb\tA\tON\tN\t\tX", false},
+		{"N", "2026-12-12\tM1\tDELL\tv4\tweb\tA\tON\tN\t\tn", false},
+		{"빈칸", "2026-12-12\tM1\tDELL\tv5\tweb\tA\tON\tN\t\t", false},
+		{"끝 빈 탭", "2026-12-12\tM1\tDELL\tv6\tweb\tA\tON\tN\t비고\tO\t\t\r\n", true},
+		{"쉼표 10열", "2026-12-12,M1,DELL,v7,web,A,ON,N,,O", true},
+	} {
+		rows, errs := ParseList(c.in)
+		if len(errs) != 0 || len(rows) != 1 || rows[0].VM != c.wantVM {
+			t.Errorf("%s: rows=%+v errs=%v wantVM=%v", c.name, rows, errs, c.wantVM)
 		}
 	}
 }
@@ -50,24 +72,38 @@ func TestStatus(t *testing.T) {
 	past, today, future := "2026-12-25", "2026-12-26", "2026-12-28"
 	for i, c := range []struct {
 		date, yn string
+		vm       bool
 		d        HostData
 		want     Status
 		fault    bool
 	}{
-		{past, "N", HostData{}, Down, true},
-		{past, "N", HostData{Reach: true}, Ready, true},
-		{past, "N", HostData{Confirmed: true}, Incident, true},
-		{past, "Y", HostData{}, Done, false},
-		{past, "N", HostData{IDate: today}, Need, false},
-		{past, "N", HostData{IDate: today, Inc: "INC"}, Done, false},
-		{today, "N", HostData{}, Plan, false},
-		{future, "N", HostData{Reach: true}, PlanOK, false},
+		{past, "N", false, HostData{}, Down, true},
+		{past, "N", false, HostData{Reach: true}, Ready, true},
+		{past, "N", false, HostData{Confirmed: true}, Incident, true},
+		{past, "Y", false, HostData{}, Done, false},
+		{past, "N", false, HostData{IDate: today}, Need, false},
+		{past, "N", false, HostData{IDate: today, Inc: "INC"}, Done, false},
+		{today, "N", false, HostData{}, Plan, false},
+		{future, "N", false, HostData{Reach: true}, PlanOK, false},
+		{past, "N", true, HostData{}, VM, false},
+		{past, "N", true, HostData{Reach: true, Confirmed: true}, VM, false},
+		{future, "N", true, HostData{}, VM, false},
+		{past, "Y", true, HostData{}, Done, false},
+		{past, "N", true, HostData{IDate: today}, Need, false},
+		{past, "N", true, HostData{IDate: today, Inc: "INC"}, Done, false},
 	} {
-		h := Host{Row: Row{Date: c.date, YN: c.yn}, HostData: c.d}
+		h := Host{Row: Row{Date: c.date, YN: c.yn, VM: c.vm}, HostData: c.d}
 		h.Status = statusOf(h.Row, c.d, today)
 		if h.Status != c.want || h.Fault() != c.fault {
 			t.Errorf("%d: %s fault=%v", i, h.Status, h.Fault())
 		}
+		if c.vm && h.target(today) {
+			t.Errorf("%d: VM must not be check target", i)
+		}
+	}
+	vmHost := Host{Row: Row{Date: past, HT: "ON", YN: "N", VM: true}, HostData: HostData{HTReal: "OFF"}}
+	if vmHost.HTBad() || vmHost.HTText() != "ON (점검 제외)" {
+		t.Errorf("VM HT: bad=%v text=%q", vmHost.HTBad(), vmHost.HTText())
 	}
 	for d, want := range map[string]string{past: "D+1", today: "D-Day", future: "D-2"} {
 		if got := DPlus(today, d); got != want {

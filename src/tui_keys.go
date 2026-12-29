@@ -278,6 +278,8 @@ func (u *ui) next() {
 		u.excelText([]Host{h})
 	case Plan, PlanOK:
 		u.msg = "서비스 전입니다. 서비스일자 다음 날부터 HW장애로 봅니다"
+	case VM:
+		u.msg = "VM 서버는 점검 대상에서 제외됩니다. 이관 완료는 i 로 기록하세요"
 	case Down:
 		u.msg = "접속이 안 되는 서버입니다. r 로 점검하세요"
 	case Ready:
@@ -364,13 +366,17 @@ func (u *ui) openRecord(text string) {
 
 // showRecord 는 기록 결과를 보이고, 저장한 서버의 HT 를 조사해 결과를 채운다. left 는 다시 입력할 줄이다.
 func (u *ui) showRecord(res RecordResult, left string) {
-	var saved []string // 같은 서버를 두 번 쓴 입력도 한 번만 조사한다
+	var saved []string // 같은 서버를 두 번 쓴 입력도 한 번만 조사한다. VM 은 제외한다
 	seen := map[string]bool{}
-	for _, h := range res.Saved {
-		if !seen[h] {
-			seen[h] = true
-			saved = append(saved, h)
+	for _, name := range res.Saved {
+		if seen[name] {
+			continue
 		}
+		seen[name] = true
+		if h, ok := u.snap.Host(name); ok && h.VM {
+			continue
+		}
+		saved = append(saved, name)
 	}
 	d := &textDlg{title: "이관 기록 결과"}
 	fill := func(tailText string, extra ...button) {
