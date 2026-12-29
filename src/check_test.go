@@ -251,8 +251,9 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 	v := newEnv(t)
 	v.write("servers.txt", testList+
 		"2026-12-12\tVM\tVMWARE\tvm-past\tweb\tA사업부\tOFF\tN\tVM 서버\tO\n"+
+		"2026-12-12\tVM\tVMWARE\tvm-done\tweb\tA사업부\tOFF\tY\tVM 투입\tO\n"+
 		"2026-12-28\tVM\tVMWARE\tvm-future\tweb\tA사업부\tON\tN\t신규 VM\tO\n")
-	v.write("up.txt", "web1\nnew1\nvm-past\nvm-future\n")
+	v.write("up.txt", "web1\nnew1\nvm-past\nvm-done\nvm-future\n")
 	v.e.Refresh()
 
 	r := runCheck(t, v.e)
@@ -261,17 +262,20 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 		t.Fatalf("unexpected counts: %+v", r)
 	}
 	args := v.read("args")
-	if strings.Contains(args, "vm-past") || strings.Contains(args, "vm-future") {
+	if strings.Contains(args, "vm-past") || strings.Contains(args, "vm-done") || strings.Contains(args, "vm-future") {
 		t.Fatalf("VM included in args: %s", args)
 	}
-	for _, name := range []string{"vm-past", "vm-future"} {
-		h := host(t, v.e, name)
-		if h.Status != VM || h.Reach || h.HTReal != "" || h.Fault() {
-			t.Fatalf("%s: %+v", name, h)
-		}
+	if h := host(t, v.e, "vm-past"); h.Status != Down || h.Reach || h.HTReal != "" || !h.Fault() {
+		t.Fatalf("vm-past: %+v", h)
 	}
-	if v.e.Snapshot().Faults() != 3 {
-		t.Fatalf("faults=%d want 3", v.e.Snapshot().Faults())
+	if h := host(t, v.e, "vm-done"); h.Status != VM || h.Reach || h.HTReal != "" || h.Fault() || h.IsDone() {
+		t.Fatalf("vm-done: %+v", h)
+	}
+	if h := host(t, v.e, "vm-future"); h.Status != Plan || h.Reach || h.HTReal != "" || h.Fault() {
+		t.Fatalf("vm-future: %+v", h)
+	}
+	if v.e.Snapshot().Faults() != 4 {
+		t.Fatalf("faults=%d want 4", v.e.Snapshot().Faults())
 	}
 	req, err := v.e.ConfirmRequest()
 	must(t, err)

@@ -81,9 +81,10 @@ func (h Host) Fault() bool {
 
 func statusOf(r Row, d HostData, today string) Status {
 	switch {
-	case r.VM:
-		return VM
 	case r.YN == "Y" || d.IDate != "":
+		if r.VM {
+			return VM
+		}
 		if d.IDate != "" && d.Inc == "" {
 			return Need
 		}
