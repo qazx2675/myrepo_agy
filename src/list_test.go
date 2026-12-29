@@ -88,17 +88,17 @@ func TestStatus(t *testing.T) {
 		{past, "N", true, HostData{}, VM, false},
 		{past, "N", true, HostData{Reach: true, Confirmed: true}, VM, false},
 		{future, "N", true, HostData{}, VM, false},
-		{past, "Y", true, HostData{}, Done, false},
-		{past, "N", true, HostData{IDate: today}, Need, false},
-		{past, "N", true, HostData{IDate: today, Inc: "INC"}, Done, false},
+		{past, "Y", true, HostData{}, VM, false},
+		{past, "N", true, HostData{IDate: today}, VM, false},
+		{past, "N", true, HostData{IDate: today, Inc: "INC"}, VM, false},
 	} {
 		h := Host{Row: Row{Date: c.date, YN: c.yn, VM: c.vm}, HostData: c.d}
 		h.Status = statusOf(h.Row, c.d, today)
 		if h.Status != c.want || h.Fault() != c.fault {
 			t.Errorf("%d: %s fault=%v", i, h.Status, h.Fault())
 		}
-		if c.vm && h.target(today) {
-			t.Errorf("%d: VM must not be check target", i)
+		if c.vm && (h.target(today) || h.IsDone()) {
+			t.Errorf("%d: VM must not be check target or done", i)
 		}
 	}
 	vmHost := Host{Row: Row{Date: past, HT: "ON", YN: "N", VM: true}, HostData: HostData{HTReal: "OFF"}}

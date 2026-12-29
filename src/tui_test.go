@@ -913,7 +913,7 @@ func TestDrawPerf500(t *testing.T) {
 func TestTUIVM(t *testing.T) {
 	v := newEnv(t)
 	v.write("servers.txt", testList+
-		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tN\tVM 서버\tO\n")
+		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tY\tVM 서버\tO\n")
 	v.e.Refresh()
 
 	x := newTester(t, v.e, 120, 42)
@@ -939,7 +939,7 @@ func TestTUIVM(t *testing.T) {
 		t.Fatalf("120x30 아래 테두리가 덮임: %q\n%s", b, x.dump())
 	}
 
-	// VM 만 이관 기록: gossh 없이 즉시 완료 처리
+	// VM 만 이관 기록: gossh 없이 즉시 기록되고 상태는 VM(점검제외) 유지
 	v.e.Cfg.Gossh = "/nonexistent"
 	x.scr.SetSize(120, 42)
 	x.event(tcell.NewEventResize(120, 42))
@@ -950,7 +950,7 @@ func TestTUIVM(t *testing.T) {
 		t.Fatal("VM 만 기록했는데 HT 조사 작업이 시작됨")
 	}
 	x.has("vm1: 완료 · HT OFF (점검 제외)")
-	if h := host(t, v.e, "vm1"); h.Status != Done || h.Inc != "INC-VM1" {
+	if h := host(t, v.e, "vm1"); h.Status != VM || h.IsDone() || h.Inc != "INC-VM1" {
 		t.Fatalf("vm1 status after record: %+v", h)
 	}
 }

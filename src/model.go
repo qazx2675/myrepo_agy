@@ -71,8 +71,8 @@ func DPlus(today, date string) string {
 	return "D-Day"
 }
 
-// 완료 = 목록이 Y 이거나 이관 기록이 있음.
-func (h Host) IsDone() bool { return h.YN == "Y" || h.IDate != "" }
+// 완료 = VM 이 아니고 목록이 Y 이거나 이관 기록이 있음.
+func (h Host) IsDone() bool { return !h.VM && (h.YN == "Y" || h.IDate != "") }
 
 // HW장애 = 완료가 아니고 서비스일자가 D+1 이상.
 func (h Host) Fault() bool {
@@ -81,13 +81,13 @@ func (h Host) Fault() bool {
 
 func statusOf(r Row, d HostData, today string) Status {
 	switch {
+	case r.VM:
+		return VM
 	case r.YN == "Y" || d.IDate != "":
 		if d.IDate != "" && d.Inc == "" {
 			return Need
 		}
 		return Done
-	case r.VM:
-		return VM
 	case days(today, r.Date) < 1:
 		if d.Reach {
 			return PlanOK
