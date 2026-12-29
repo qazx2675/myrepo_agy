@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func mockEnv(t *testing.T) *env {
 			}
 		}
 		st.Hosts["web-b01"].HTReal, st.Hosts["db-a01"].HTReal = "OFF", "?"
-		st.LastCheck = &LastCheck{"12-26 08:00", 14, 7}
+		st.LastCheck = &LastCheck{At: "12-26 08:00", Target: 14, OK: 7}
 		st.Log = []string{"12-26 08:00 [점검] 접속 7/14대 · HW장애 11대 · 오늘가능 1대 (db-a02)"}
 		return nil
 	}))
@@ -1008,4 +1009,61 @@ func TestAutoMode2HourNoResetOnManual(t *testing.T) {
 	}
 	x.press("p")
 	x.has("대상 3대 (HW장애)")
+}
+
+func TestAutoModeSkipAndLoopTimer(t *testing.T) {
+	v := newEnv(t)
+	x := newTester(t, v.e, 120, 42)
+	x.u.autoMode = true
+	x.u.autoInterval = 20 * time.Millisecond
+	x.u.nextAutoAt = v.now
+
+	// 1) 다른 작업 진행 중이면 건너뜀 알림
+	x.u.job = &job{name: "수동 점검", done: make(chan struct{})}
+	if x.u.maybeRunAuto(v.now) || !strings.Contains(x.u.msg, "자동 재조사 건너뜀 (다른 작업 진행 중)") {
+		t.Fatalf("expected busy skip notice, got %q", x.u.msg)
+	}
+	x.u.job = nil
+
+	// 2) 대상 HW장애 없음 건너뜀 알림
+	v.write("servers.txt", "2026-12-28\t2026012\tHPE\tnew1\tdb\tB사업부\tON\tN\n")
+	v.e.Refresh()
+	x.u.nextAutoAt = v.now
+	if x.u.maybeRunAuto(v.now) || !strings.Contains(x.u.msg, "대상 HW장애 없음") {
+		t.Fatalf("expected empty skip notice, got %q", x.u.msg)
+	}
+
+	// 3) loop 내 autoTimer 실제 발화
+	v.write("servers.txt", testList)
+	v.e.Refresh()
+	var clkMu sync.Mutex
+	curNow := v.now
+	v.e.now = func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return curNow
+	}
+	x.u.nextAutoAt = curNow.Add(20 * time.Millisecond)
+	sig := make(chan os.Signal, 1)
+	done := make(chan os.Signal, 1)
+	go func() { done <- x.u.loop(sig) }()
+	deadline := time.Now().Add(2 * time.Second)
+	gotLog := ""
+	for time.Now().Before(deadline) {
+		clkMu.Lock()
+		curNow = curNow.Add(30 * time.Millisecond)
+		clkMu.Unlock()
+		time.Sleep(30 * time.Millisecond)
+		if b, err := os.ReadFile(v.cfg.logPath()); err == nil {
+			gotLog = string(b)
+			if strings.Contains(gotLog, "자동(HW장애) 완료") {
+				break
+			}
+		}
+	}
+	sig <- syscall.SIGTERM
+	<-done
+	if !strings.Contains(gotLog, "자동(HW장애) 완료") {
+		t.Fatalf("autoTimer did not trigger check in loop: %q", gotLog)
+	}
 }

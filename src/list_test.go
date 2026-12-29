@@ -66,6 +66,13 @@ func TestParseListDedup(t *testing.T) {
 	if len(errs) == 0 || cleaned != "" {
 		t.Fatalf("expected error and empty cleaned: errs=%v cleaned=%q", errs, cleaned)
 	}
+
+	// CRLF 와 마지막 개행 없음 보존
+	crlf := "2026-12-12,R650,DELL,h1,web,A,ON,N,old,\r\n2026-12-12,R650,DELL,h2,db,B,OFF,N,keep,\r\n2026-12-12,R650,DELL,h1,web,A,OFF,N,new,"
+	rows, deduped, cleaned, errs = ParseListDedup(crlf)
+	if len(errs) != 0 || len(rows) != 2 || len(deduped) != 1 || cleaned != "2026-12-12,R650,DELL,h2,db,B,OFF,N,keep,\r\n2026-12-12,R650,DELL,h1,web,A,OFF,N,new," {
+		t.Fatalf("CRLF/no-trailing-newline mismatch: rows=%+v deduped=%v cleaned=%q errs=%v", rows, deduped, cleaned, errs)
+	}
 }
 
 func TestParseListVM(t *testing.T) {

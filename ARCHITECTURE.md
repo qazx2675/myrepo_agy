@@ -15,7 +15,7 @@ srv_handover_os8 (TUI)                    srv_handover_os8 (check)
   │                        ▼
   │                gossh -w hosts -t 10 [-J jump] [-u user] '...lscpu...'
   ▼                        │
-servers.txt (읽기 전용)    ▼
+servers.txt (중복 하단 행 정리) ▼
 data/state.json  ◄── state.lock + 임시 파일 + rename (직전 백업 .bak)
 data/locks/edit-<host>.lock   data/locks/check.lock
 data/check.log   out/
@@ -23,9 +23,9 @@ data/check.log   out/
 
 핵심 규칙:
 
-1. 목록 파일(`servers.txt`)은 읽기만 합니다.
+1. 목록 파일(`servers.txt`)은 기본적으로 읽기만 하며, 오류가 없고 중복 hostname 이 있을 때만 하단(최신) 행을 남기고 이전 중복 행을 원자적으로 정리합니다(링크 해석·stat·원본 바이트 재검증 실패 시 덮어쓰지 않음).
 2. `state.json` 쓰기는 `state.lock` 을 잡고 → 다시 읽고 → 바뀐 것만 적용 → 임시 파일 → rename. 다른 사람의 변경을 덮어쓰지 않습니다.
-3. 점검 결과는 새로 읽은 상태에 접속·HT 값만 적용합니다.
+3. 점검 결과는 새로 읽은 상태에 접속·HT 값만 적용합니다(투입 `Y`·이관 완료·VM·`faultOnly` 시 서비스 전 제외 재검증).
 4. 실패(gossh 실행 실패, 손상된 `state.json`, `.bak` 만 있는 상태)에서는 상태를 바꾸지 않습니다. 점프 서버 접속 불가·시간 초과는 일부 미확인이며, 결과 없는 서버의 상태를 바꾸지 않습니다.
 5. 서버 상태(`Status`)는 저장하지 않고 목록·기록·오늘 날짜로 계산합니다.
 
@@ -33,14 +33,14 @@ data/check.log   out/
 
 | 파일 (`src/`) | 책임 |
 |---|---|
-| `main.go` | 명령 해석(`check`, `cron`, `-v`, `-h`), 버전 |
+| `main.go` | 명령 해석(`--auto`, `--reset`, `check`, `cron`, `-v`, `-h`), 버전 |
 | `config.go` | `srv_handover.conf` 읽기, 경로 |
-| `list.go` | 목록 해석·검증, 정렬 |
-| `model.go` | 상태 계산, 화면 자료(`Snapshot`), 일자별·추이 집계 |
-| `store.go` | `state.json` 읽기·원자적 저장, 목록 반영, 일별 장애 수 |
+| `list.go` | 목록 해석·검증, 중복 hostname 하단 유지 정리(`ParseListDedup`), 정렬 |
+| `model.go` | 7개 상태 계산(`TodayReady` 롤오버 포함), 화면 자료(`Snapshot`), 일자별·추이 집계 |
+| `store.go` | `state.json` 읽기·원자적 저장, 목록 반영, 중복 정리 로그, 일별 장애 수 |
 | `lock.go` | 사용자 식별, 점검 잠금·서버별 수정 잠금 |
-| `engine.go` | 파일 변경 감지(`Refresh`), 공용 진입점 |
-| `ops.go` | 메모, 엔지니어 확인, 이관 기록·취소 |
+| `engine.go` | 파일 변경 감지(`Refresh`), 중복 파일 원자적 정리(`applyListCleanup`), 공용 진입점 |
+| `ops.go` | 메모, 점검 상태 초기화(`ResetProbe`), 이관 기록·취소 |
 | `check.go` | gossh 실행·결과 해석, 점검, HT 조사 |
 | `checklog.go` | `check.log`, 누락 점검 판정 |
 | `texts.go` | 확인 요청·가동 요청·EDM 문구, `out/` 저장 |

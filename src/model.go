@@ -147,8 +147,6 @@ func (h Host) HTText() string {
 // target 은 기본 점검 대상인지다. VM 과 투입 완료(Y·이관 기록) 서버는 점검하지 않는다.
 func (h Host) target(today string) bool { return !h.VM && h.YN != "Y" && h.IDate == "" }
 
-var statusFilters = []string{"", "fault", "today_ok", "vm", "plan", "done"}
-
 // StatusFilterLabel 은 상태 필터 표시 이름이다.
 func StatusFilterLabel(f string) string {
 	switch f {

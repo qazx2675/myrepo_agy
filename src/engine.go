@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -20,23 +21,24 @@ type Engine struct {
 	ID  string           // 잠금에 표시하는 사용자
 	now func() time.Time // 시험에서 바꾼다
 
-	mu         sync.Mutex
-	rows       []Row
-	listErrs   []string
-	listStamp  stamp
-	state      *State
-	stateErr   string
-	stateStamp stamp
-	retryAt    time.Time     // 일시적 오류 뒤 다시 시도할 시각. 비어 있으면 시도하지 않는다
-	retryWait  time.Duration // 1초부터 두 배씩 maxRetryWait 까지
-	day        string
-	missed     []string
-	logStamp   stamp // logCache 를 읽은 때의 check.log
-	logCache   []time.Time
-	checking   *Holder
-	editing    map[string]Holder
-	rev, seen  uint64      // 바뀔 때마다 rev 가 오른다. Refresh 가 seen 을 맞춘다
-	pending    *ListChange // 아직 Refresh 로 알리지 않은 목록 변화
+	mu               sync.Mutex
+	rows             []Row
+	listErrs         []string
+	listStamp        stamp
+	cleanupFailStamp stamp // 동일 파일에 중복 실패 로그를 쌓지 않기 위한 스탬프
+	state            *State
+	stateErr         string
+	stateStamp       stamp
+	retryAt          time.Time     // 일시적 오류 뒤 다시 시도할 시각. 비어 있으면 시도하지 않는다
+	retryWait        time.Duration // 1초부터 두 배씩 maxRetryWait 까지
+	day              string
+	missed           []string
+	logStamp         stamp // logCache 를 읽은 때의 check.log
+	logCache         []time.Time
+	checking         *Holder
+	editing          map[string]Holder
+	rev, seen        uint64      // 바뀔 때마다 rev 가 오른다. Refresh 가 seen 을 맞춘다
+	pending          *ListChange // 아직 Refresh 로 알리지 않은 목록 변화
 }
 
 // stamp 는 파일이 바뀌었는지 보는 값이다.
@@ -76,14 +78,20 @@ func openAt(cfg Config, now func() time.Time) (*Engine, error) {
 func (e *Engine) today() string { return e.now().In(kst).Format("2006-01-02") }
 func (e *Engine) stamp() string { return e.now().In(kst).Format("01-02 15:04") }
 
+var errListChanged = errors.New("정리 중 목록 파일이 외부에서 변경됨")
+
 type listCleanup struct {
 	deduped []string
 	cleaned string
+	orig    []byte
 }
 
 // loadList 는 목록 파일을 읽는다. 오류가 있으면 이전 목록(없으면 state 에 저장된 목록)을 유지한다.
 func (e *Engine) loadList(st *State) ([]Row, *listCleanup, bool) {
 	s := stampOf(e.Cfg.List)
+	if s != e.listStamp {
+		e.cleanupFailStamp = stamp{}
+	}
 	b, err := os.ReadFile(e.Cfg.List)
 	var rows, errs = []Row(nil), []string(nil)
 	var deduped []string
@@ -117,25 +125,37 @@ func (e *Engine) loadList(st *State) ([]Row, *listCleanup, bool) {
 	}
 	var cl *listCleanup
 	if len(deduped) > 0 && cleaned != "" {
-		cl = &listCleanup{deduped: deduped, cleaned: cleaned}
+		cl = &listCleanup{deduped: deduped, cleaned: cleaned, orig: b}
 	}
 	return rows, cl, true
 }
 
 // applyListCleanup 은 중복 행을 제거한 목록을 원본 파일(심볼릭 링크 대상 포함)에 원자적으로 덮어쓴다.
-func (e *Engine) applyListCleanup(cleaned string) error {
-	target := e.Cfg.List
-	if rp, err := filepath.EvalSymlinks(target); err == nil {
-		target = rp
+// 링크 해석·stat 실패 또는 직전 파싱 이후 외부 수정이 감지되면 덮어쓰지 않는다.
+func (e *Engine) applyListCleanup(cl *listCleanup) error {
+	target, err := filepath.EvalSymlinks(e.Cfg.List)
+	if err != nil {
+		return err
 	}
-	mode := os.FileMode(0o644)
-	if fi, err := os.Stat(target); err == nil {
-		mode = fi.Mode().Perm()
+	fi, err := os.Stat(target)
+	if err != nil {
+		return err
 	}
-	if err := writeAtomic(target, []byte(cleaned), mode); err != nil {
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("일반 파일이 아닙니다: %s", target)
+	}
+	cur, err := os.ReadFile(target)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(cur, cl.orig) {
+		return errListChanged
+	}
+	if err := writeAtomic(target, []byte(cl.cleaned), fi.Mode().Perm()); err != nil {
 		return err
 	}
 	e.listStamp = stampOf(e.Cfg.List)
+	e.cleanupFailStamp = stamp{}
 	return nil
 }
 
@@ -166,7 +186,7 @@ func diffRows(a, b []Row) ListChange {
 	return c
 }
 
-// Refresh 는 파일의 수정 시각을 보고 바뀐 것만 다시 읽는다. 화면은 1초마다 부르고 changed 일 때만 다시 그린다.
+// Refresh 는 파일의 수정 시각을 보고 바뀐 것만 다시 읽는다. 수동 갱신·파일 반영·시험에서 부른다.
 // changed 는 지난 Refresh 뒤에 바뀐 것이 있으면 true 다 (자기가 바꾼 것 포함).
 // list 는 그 사이에 목록 파일 내용이 바뀌었을 때만 nil 이 아니다.
 func (e *Engine) Refresh() (changed bool, list *ListChange) {
@@ -303,12 +323,6 @@ func (e *Engine) apply(change func(*State) error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.transact(change)
-}
-
-// act 는 서버 이력과 전체 작업 이력에 남긴다.
-func (e *Engine) act(st *State, host, label string) {
-	e.hist(st, host, label)
-	st.Log = append(st.Log, e.stamp()+" "+host+" "+label)
 }
 
 // hist 는 서버 이력에만 남긴다.

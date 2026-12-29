@@ -351,14 +351,22 @@ func (u *ui) drawGauge(c *canvas) {
 	c.put(midX-width(badTxt)/2, 7+l.top, badTxt, cWhite, bold)
 	c.put(bx+2, 2, "전체", cDim)
 	c.put(bx+2, 3, fmt.Sprintf("%d대", total), cWhite, bold)
-	reach, last := "-/-", "미점검"
+	reach, last, reachLabel := "-/-", "미점검", "접속"
 	if lc := s.LastCheck; lc != nil {
 		reach, last = fmt.Sprintf("%d/%d", lc.OK, lc.Target), "점검 "+lc.At
+		if lc.FaultOnly {
+			reachLabel = "장애"
+			last = "장애점검 " + lc.At
+		}
 		if len(s.Today) == 10 && strings.HasPrefix(lc.At, s.Today[5:]+" ") {
-			last = "점검 " + lc.At[6:]
+			if lc.FaultOnly {
+				last = "장애점검 " + lc.At[6:]
+			} else {
+				last = "점검 " + lc.At[6:]
+			}
 		}
 	}
-	c.put(bx+bw-6, 2, "접속", cDim)
+	c.put(bx+bw-2-width(reachLabel), 2, reachLabel, cDim)
 	c.put(max(bx+2, bx+bw-2-width(reach)), 3, reach, cWhite, bold)
 
 	restLabel := "전"
@@ -373,21 +381,34 @@ func (u *ui) drawGauge(c *canvas) {
 		{cRed, fmt.Sprintf("장애 %d", bad)},
 		{cDim, fmt.Sprintf("%s %d", restLabel, rest)},
 	}
-	gap := 2
-	if bw < 40 {
+	legendW := func(gap, padSp int) int {
+		tot := 0
+		for i, it := range items {
+			if i > 0 {
+				tot += gap
+			}
+			tot += 1 + padSp + width(it.text)
+		}
+		return tot
+	}
+	gap, padSp := 2, 1
+	if bw < 40 || legendW(gap, padSp) > bw-4 {
 		gap = 1
 	}
-	lw := 0
-	for i, it := range items {
-		if i > 0 {
-			lw += gap
-		}
-		lw += 2 + width(it.text)
+	if legendW(gap, padSp) > bw-4 {
+		items[0].text = fmt.Sprintf("완%d", done)
+		items[1].text = fmt.Sprintf("장%d", bad)
+		items[2].text = fmt.Sprintf("전%d", rest)
+		padSp = 0
 	}
+	lw := legendW(gap, padSp)
 	lx := bx + max(2, (bw-lw)/2)
 	for _, it := range items {
+		if lx+1+padSp+width(it.text) > bx+bw-1 {
+			break
+		}
 		lx = c.put(lx, 8+l.top, "■", it.fg)
-		lx = c.put(lx+1, 8+l.top, it.text, cFg) + gap
+		lx = c.put(lx+padSp, 8+l.top, cut(it.text, bx+bw-1-(lx+padSp)), cFg) + gap
 	}
 	info := last + " · 수동(r)"
 	if u.autoMode && !u.nextAutoAt.IsZero() {
@@ -478,10 +499,24 @@ func (u *ui) drawDates(c *canvas) {
 		ds = ds[:rows]
 	}
 	nw := 4
-	for _, d := range ds {
-		nw = max(nw, len(fmt.Sprintf("%d/%d", d.Done, d.Total)))
-	}
 	statW := 7
+	tags := make([]string, len(ds))
+	for i, d := range ds {
+		nw = max(nw, len(fmt.Sprintf("%d/%d", d.Done, d.Total)))
+		switch d.Rank {
+		case 0:
+			tags[i] = fmt.Sprintf("장애 %d", d.Fault)
+		case 1:
+			if rem := d.Total - d.Done; rem == d.VM {
+				tags[i] = fmt.Sprintf("VM %d", d.VM)
+			} else {
+				tags[i] = fmt.Sprintf("예정 %d", rem)
+			}
+		default:
+			tags[i] = "완료"
+		}
+		statW = max(statW, width(tags[i]))
+	}
 	barStart := 4 + dateColW + 1 + 6
 	if shortDate {
 		barStart = 4 + dateColW + 1 + 5
@@ -513,20 +548,20 @@ func (u *ui) drawDates(c *canvas) {
 		}
 		c.put(4+dateColW+1, y, pad(DPlus(s.Today, d.Date), dpW), cFg, o)
 		c.hbar(barStart, y, barW, float64(d.Done)/float64(d.Total), cDone)
-		c.put(barStart+barW+1, y, fmt.Sprintf("%d/%d", d.Done, d.Total), cFg, o)
-		tagX := l.dates - statW - 1
+		c.put(barStart+barW+1, y, cut(fmt.Sprintf("%d/%d", d.Done, d.Total), max(0, l.dates-statW-1-(barStart+barW+1))), cFg, o)
+		tagX := max(barStart+barW+2, l.dates-statW-1)
+		tagFg := cDone
 		switch d.Rank {
 		case 0:
-			c.put(tagX, y, fmt.Sprintf("장애 %d", d.Fault), cRed, o)
+			tagFg = cRed
 		case 1:
 			if rem := d.Total - d.Done; rem == d.VM {
-				c.put(tagX, y, fmt.Sprintf("VM %d", d.VM), cVM, o)
+				tagFg = cVM
 			} else {
-				c.put(tagX, y, fmt.Sprintf("예정 %d", rem), cDim, o)
+				tagFg = cDim
 			}
-		default:
-			c.put(tagX, y, "완료", cDone, o)
 		}
+		c.put(tagX, y, cut(tags[i], max(0, l.dates-1-tagX)), tagFg, o)
 	}
 	if more > 0 {
 		c.put(max(2, l.dates-16), 11+boxH-1, fmt.Sprintf(" 외 %d개 일자 ", more), cDim)
@@ -606,7 +641,16 @@ func (u *ui) drawVendors(c *canvas) {
 		vw, mw = 7, 8+(bw-40)/3
 	}
 	barStart := bx + 2 + vw + 1 + mw + 1
-	barW := max(3, bx+bw-2-nw-1-barStart)
+	barW := bx + bw - 2 - nw - 1 - barStart
+	if barW < 3 {
+		shrink := 3 - barW
+		cutM := min(shrink, max(0, mw-3))
+		mw -= cutM
+		shrink -= cutM
+		vw = max(3, vw-shrink)
+		barStart = bx + 2 + vw + 1 + mw + 1
+		barW = max(1, bx+bw-2-nw-1-barStart)
+	}
 	prev := ""
 	for i, r := range rows {
 		y := 14 + i
@@ -622,7 +666,8 @@ func (u *ui) drawVendors(c *canvas) {
 				c.set(barStart+at, y, cell{r: '▆', fg: fg})
 			}
 		}
-		c.put(barStart+barW+1, y, nums[i], cFg)
+		numX := max(barStart+barW+1, bx+bw-1-len(nums[i]))
+		c.put(numX, y, cut(nums[i], max(0, bx+bw-1-numX)), cFg)
 	}
 	if more > 0 {
 		c.put(max(bx+2, bx+bw-15), 11+boxH-1, fmt.Sprintf(" 외 %d개 모델 ", more), cDim)
@@ -759,7 +804,7 @@ func (u *ui) drawList(c *canvas, x, y, w, h int) {
 	edW := max(10, w-5-countW)
 	switch {
 	case u.searchFocus && u.searchEd != nil:
-		u.searchEd.draw(u, c, x+3, y+1, edW, 1)
+		u.searchEd.drawBg(u, c, x+3, y+1, edW, 1, searchBg)
 	case u.search != "":
 		c.put(x+4, y+1, cut(u.search, edW-1), cWhite, opt{bg: searchBg})
 	default:
@@ -959,7 +1004,7 @@ func (u *ui) drawDetail(c *canvas, x, y, w, h int) {
 	}
 	switch v.Status {
 	case TodayReady:
-		items = append(items, item{"전일→금일", "어제 불가 → 오늘 가능", cCyan})
+		items = append(items, item{"전일→금일", "이전 점검 불가 → 오늘 가능", cCyan})
 	case Ready:
 		items = append(items, item{"전일→금일", "이전부터 접속가능 (미투입)", cYellow})
 	}
@@ -1065,7 +1110,7 @@ func (u *ui) banner() (string, tcell.Color) {
 	if u.job != nil {
 		doneN, totalN, cur := u.job.progress()
 		if totalN > 0 {
-			prog := fmt.Sprintf("%s 중 %d/%d", u.job.name, doneN, totalN)
+			prog := fmt.Sprintf("%s 중 응답 %d/%d", u.job.name, doneN, totalN)
 			if cur != "" {
 				prog += " · " + cur
 			}

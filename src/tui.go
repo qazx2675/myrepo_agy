@@ -158,6 +158,7 @@ func (u *ui) maybeRunAuto(now time.Time) bool {
 		u.nextAutoAt = u.nextAutoAt.Add(u.autoInterval)
 	}
 	if u.job != nil {
+		u.msg = "자동 재조사 건너뜀 (다른 작업 진행 중)"
 		return false
 	}
 	u.reload()

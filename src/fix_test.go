@@ -72,6 +72,59 @@ func TestDedupFileSync(t *testing.T) {
 	}
 }
 
+func TestDedupErrorsAndTOCTOU(t *testing.T) {
+	// 1) TOCTOU: 외부 수정이 발생하면 덮어쓰지 않고 errListChanged 반환
+	v := newEnv(t)
+	orig := []byte(testList + "2026-12-12\t2026005\tDELL\tweb1\tweb\tA사업부\tOFF\tN\tdup\n")
+	v.write("servers.txt", string(orig))
+	external := testList + "2026-12-12\t2026005\tDELL\text1\tweb\tA사업부\tOFF\tN\texternal\n"
+	v.write("servers.txt", external)
+	cl := &listCleanup{deduped: []string{"web1"}, cleaned: testList, orig: orig}
+	if err := v.e.applyListCleanup(cl); err != errListChanged {
+		t.Fatalf("expected errListChanged, got %v", err)
+	}
+	if got := v.read("servers.txt"); got != external {
+		t.Fatalf("external edit overwritten:\n%s", got)
+	}
+
+	// 2) 깨진 심볼릭 링크는 일반 파일로 대체하지 않는다
+	broken := filepath.Join(v.dir, "broken.txt")
+	v.e.Cfg.List = broken
+	must(t, os.Symlink(filepath.Join(v.dir, "missing-target.txt"), broken))
+	if err := v.e.applyListCleanup(cl); err == nil {
+		t.Fatal("expected error for broken symlink")
+	}
+	fi, err := os.Lstat(broken)
+	must(t, err)
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("broken symlink replaced by regular file")
+	}
+
+	// 3) 정리 실패가 반복돼도 동일 listStamp 에서는 실패 로그를 한 번만 남긴다
+	roDir := filepath.Join(v.dir, "ro")
+	must(t, os.Mkdir(roDir, 0o755))
+	roFile := filepath.Join(roDir, "servers.txt")
+	must(t, os.WriteFile(roFile, orig, 0o644))
+	v.e.Cfg.List = roFile
+	v.e.listStamp = stamp{}
+	must(t, os.Chmod(roDir, 0o555))
+	defer os.Chmod(roDir, 0o755)
+	if os.Geteuid() != 0 {
+		v.e.Refresh()
+		memo(t, v.e, "web1", "m1")
+		memo(t, v.e, "web1", "m2")
+		fails := 0
+		for _, l := range v.e.Snapshot().Log {
+			if strings.Contains(l, "[목록] 중복 호스트 1건 파일 정리 실패") {
+				fails++
+			}
+		}
+		if fails != 1 {
+			t.Fatalf("expected 1 cleanup fail log, got %d: %v", fails, v.e.Snapshot().Log)
+		}
+	}
+}
+
 func TestHostLines(t *testing.T) {
 	var hosts []string
 	for i := range 50 {

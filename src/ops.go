@@ -126,7 +126,8 @@ func (e *Engine) Record(held *HostLocks, entries []Entry) (RecordResult, error) 
 	err = e.apply(func(st *State) error {
 		res = RecordResult{}
 		var savedHosts, cancelledHosts, incs []string
-		incSeen := map[string]bool{}
+		savedSeen, cancelSeen, incSeen := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		hasBlankInc := false
 		for _, en := range entries {
 			line := func(saved bool, format string, a ...any) {
 				res.Lines = append(res.Lines, RecordLine{en.Host, fmt.Sprintf(format, a...), saved})
@@ -140,7 +141,10 @@ func (e *Engine) Record(held *HostLocks, entries []Entry) (RecordResult, error) 
 			case en.Inc == "취소":
 				rec.Inc, rec.IDate, rec.HTReal = "", "", ""
 				e.hist(st, en.Host, "이관 기록 취소")
-				cancelledHosts = append(cancelledHosts, en.Host)
+				if !cancelSeen[en.Host] {
+					cancelSeen[en.Host] = true
+					cancelledHosts = append(cancelledHosts, en.Host)
+				}
 				line(false, "%s: 이관 기록을 취소했습니다", en.Host)
 			case rec.Inc != "" && en.Inc == "":
 				line(false, "%s: 이미 인시던트명이 있어 바꾸지 않았습니다 (%s)", en.Host, rec.Inc)
@@ -153,9 +157,14 @@ func (e *Engine) Record(held *HostLocks, entries []Entry) (RecordResult, error) 
 						incSeen[en.Inc] = true
 						incs = append(incs, en.Inc)
 					}
+				} else {
+					hasBlankInc = true
 				}
 				e.hist(st, en.Host, label)
-				savedHosts = append(savedHosts, en.Host)
+				if !savedSeen[en.Host] {
+					savedSeen[en.Host] = true
+					savedHosts = append(savedHosts, en.Host)
+				}
 				res.Saved = append(res.Saved, en.Host)
 				line(true, "%s: 완료", en.Host)
 			}
@@ -164,6 +173,9 @@ func (e *Engine) Record(held *HostLocks, entries []Entry) (RecordResult, error) 
 			incLabel := "미입력"
 			if len(incs) > 0 {
 				incLabel = strings.Join(incs, ", ")
+				if hasBlankInc {
+					incLabel += ", 미입력 포함"
+				}
 			}
 			st.Log = append(st.Log, fmt.Sprintf("%s [이관] 이관 %d대 · %s (%s)", e.stamp(), len(savedHosts), strings.Join(savedHosts, ", "), incLabel))
 		}

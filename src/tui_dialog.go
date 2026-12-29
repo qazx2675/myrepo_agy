@@ -166,6 +166,10 @@ func editWidth(r rune) int {
 
 // draw 는 w×h 입력칸을 그리고 커서를 놓는다.
 func (e *editor) draw(u *ui, c *canvas, x, y, w, h int) {
+	e.drawBg(u, c, x, y, w, h, cBar)
+}
+
+func (e *editor) drawBg(u *ui, c *canvas, x, y, w, h int, bg tcell.Color) {
 	if e.y < e.top {
 		e.top = e.y
 	}
@@ -183,7 +187,7 @@ func (e *editor) draw(u *ui, c *canvas, x, y, w, h int) {
 		e.left = at - w + 3
 	}
 	for i := range h {
-		c.fill(x, y+i, w, cBar)
+		c.fill(x, y+i, w, bg)
 		if e.top+i >= len(e.lines) {
 			continue
 		}
@@ -191,7 +195,7 @@ func (e *editor) draw(u *ui, c *canvas, x, y, w, h int) {
 		for _, r := range e.lines[e.top+i] {
 			rw := editWidth(r)
 			if p >= 0 && p+rw <= w-1 && r != '\t' {
-				c.put(x+1+p, y+i, string(r), cWhite, opt{bg: cBar})
+				c.put(x+1+p, y+i, string(r), cWhite, opt{bg: bg})
 			}
 			p += rw
 		}
@@ -292,7 +296,7 @@ func (d *memoDlg) release()        { d.locks.Release() }
 
 func (d *memoDlg) draw(u *ui, c *canvas) {
 	dlgTitle(c, d.host+" 메모")
-	d.ed.draw(u, c, 2, 3, 100, 1)
+	d.ed.draw(u, c, 2, 3, min(100, max(20, c.w-4)), 1)
 	c.put(2, 5, "Enter 저장 · Esc 닫기 (저장 안 함) · 이 서버는 입력하는 동안 다른 사용자가 수정할 수 없습니다", cDim)
 	c.put(2, 7, cut(d.err, c.w-4), cRed)
 	u.drawDlgMsg(c)
@@ -316,9 +320,10 @@ func (d *memoDlg) key(u *ui, ev *tcell.EventKey) {
 // ---- 백그라운드 진행 / 결과 보기 (p)
 
 type progressDlg struct {
-	top   int
-	room  int
-	focus int
+	top        int
+	room       int
+	focus      int
+	wasRunning bool
 }
 
 func (d *progressDlg) editor() *editor { return nil }
@@ -347,6 +352,7 @@ func (d *progressDlg) buttons(u *ui) []button {
 	btns = append(btns, button{"새로고침 (r)", func(u *ui) {
 		u.refresh()
 		if u.job != nil {
+			d.wasRunning = true
 			d.focus = 1
 		}
 	}})
@@ -355,6 +361,11 @@ func (d *progressDlg) buttons(u *ui) []button {
 }
 
 func (d *progressDlg) draw(u *ui, c *canvas) {
+	running := u.job != nil
+	if d.wasRunning && !running {
+		d.focus = len(d.buttons(u)) - 1 // 작업 완료 직후 Enter 로 다른 버튼이 눌리지 않게 닫기로 이동
+	}
+	d.wasRunning = running
 	if u.job != nil {
 		doneN, totalN, cur := u.job.progress()
 		dlgTitle(c, "백그라운드 진행 현황 (p)")
@@ -363,9 +374,9 @@ func (d *progressDlg) draw(u *ui, c *canvas) {
 		if totalN > 0 {
 			ratio = float64(doneN) / float64(totalN)
 		}
-		barW := max(10, min(50, c.w-22))
+		barW := max(10, min(50, c.w-28))
 		c.hbar(2, 5, barW, ratio, cCyan)
-		c.put(barW+4, 5, fmt.Sprintf("%d / %d (%d%%)", doneN, totalN, int(ratio*100+.5)), cWhite, opt{bold: true})
+		c.put(barW+4, 5, fmt.Sprintf("응답 %d / %d (%d%%)", doneN, totalN, int(ratio*100+.5)), cWhite, opt{bold: true})
 		curText := "응답 대기 중..."
 		if cur != "" {
 			curText = "최근 응답: " + cur
@@ -425,8 +436,20 @@ func (d *progressDlg) draw(u *ui, c *canvas) {
 }
 
 func (d *progressDlg) key(u *ui, ev *tcell.EventKey) {
+	running := u.job != nil
 	btns := d.buttons(u)
 	n := len(btns)
+	if d.wasRunning != running {
+		d.wasRunning = running
+		if running {
+			d.focus = min(1, n-1)
+		} else {
+			d.focus = n - 1
+		}
+		if ev.Key() == tcell.KeyEnter {
+			return // 작업 상태가 막 바뀌었으면 의도치 않은 버튼 실행을 막는다
+		}
+	}
 	d.focus = max(0, min(d.focus, n-1))
 	switch ev.Key() {
 	case tcell.KeyEscape:
@@ -453,6 +476,7 @@ func (d *progressDlg) key(u *ui, ev *tcell.EventKey) {
 		if r == 'r' && u.job == nil {
 			u.refresh()
 			if u.job != nil {
+				d.wasRunning = true
 				d.focus = 1
 			}
 		} else if r == 'p' {

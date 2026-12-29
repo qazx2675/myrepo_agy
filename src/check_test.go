@@ -367,6 +367,71 @@ func TestFaultOnlyAndDayRollover(t *testing.T) {
 	if host(t, v.e, "web2").Status != Ready {
 		t.Fatalf("day3 should become Ready: %+v", host(t, v.e, "web2"))
 	}
+	if sum := v.e.Snapshot().Summary(v.now); !strings.Contains(sum, "(HW장애 접속 ") {
+		t.Fatalf("Summary missing HW장애 scope:\n%s", sum)
+	}
+	if log := v.read("data/check.log"); !strings.Contains(log, "자동(HW장애) 완료") {
+		t.Fatalf("check.log missing scope: %s", log)
+	}
+}
+
+func TestRolloverEdgeCasesAndLegacyState(t *testing.T) {
+	v := newEnv(t)
+	// legacy v1.3.0 state.json ("confirmed": true, 롤오버 필드 없음) 호환성
+	legacy := `{"version":1,"created":"2026-12-01T00:00:00Z","rows":[],"hosts":{"web1":{"info":{"date":"2026-12-12","model":"2026005","vendor":"DELL","host":"web1","job":"web","bu":"A사업부","ht":"ON","yn":"N","note":""},"confirmed":true,"reach":true,"checked":true,"seenAt":"12-25 14:00"}},"log":[],"daily":{}}`
+	v.write("data/state.json", legacy)
+	v.e.Refresh()
+	if h := host(t, v.e, "web1"); h.Status != Ready {
+		t.Fatalf("legacy confirmed host should map to Ready, got %+v", h)
+	}
+
+	// 같은 날 up -> down -> up => TodayReady, 다시 down => RecoveredOn 초기화 및 Down
+	v.write("up.txt", "web1\n")
+	must(t, runCheck(t, v.e).Err)
+	v.write("up.txt", "")
+	must(t, runCheck(t, v.e).Err)
+	if h := host(t, v.e, "web1"); h.Status != Down {
+		t.Fatalf("expected Down, got %+v", h)
+	}
+	v.write("up.txt", "web1\n")
+	must(t, runCheck(t, v.e).Err)
+	if h := host(t, v.e, "web1"); h.Status != TodayReady || h.RecoveredOn != "2026-12-26" {
+		t.Fatalf("same-day recovery should be TodayReady: %+v", h)
+	}
+
+	// partial 점검(점프 서버 실패): PrevDay/LastDay/TodayReady 유지
+	prevDay := host(t, v.e, "web1").LastDay
+	v.write("gossh", deadJumpGossh)
+	r := runCheck(t, v.e)
+	must(t, r.Err)
+	if h := host(t, v.e, "web1"); h.Status != TodayReady || h.LastDay != prevDay {
+		t.Fatalf("partial probe mutated rollover: %+v", h)
+	}
+
+	// TodayReady -> 정상 down => RecoveredOn 초기화
+	v.write("gossh", fakeGossh)
+	v.write("up.txt", "")
+	must(t, runCheck(t, v.e).Err)
+	if h := host(t, v.e, "web1"); h.Status != Down || h.RecoveredOn != "" {
+		t.Fatalf("down should clear RecoveredOn: %+v", h)
+	}
+
+	// 점검 도중 투입(Y)/VM/미래일 변경 시 apply 단계에서 제외
+	v.write("up.txt", "web1\nweb2\ndb1\n")
+	v.write("sleep", "0.3")
+	l, err := v.e.LockCheck()
+	must(t, err)
+	done := make(chan CheckReport, 1)
+	go func() { done <- v.e.RunCheckMode(context.Background(), l, "자동", true, nil) }()
+	time.Sleep(100 * time.Millisecond)
+	_, err = v.open("b").Record(nil, ParseRecord("web1 INC-MID"))
+	must(t, err)
+	v.write("servers.txt", strings.Replace(strings.Replace(testList, "2026-12-12\t2026005\tDELL\tweb2\tweb\tA사업부\tON\tN", "2026-12-28\t2026005\tDELL\tweb2\tweb\tA사업부\tON\tN", 1), "2026-12-19\t2026012\tHPE\tdb1\tdb\tB사업부\tOFF\tN", "2026-12-19\t2026012\tHPE\tdb1\tdb\tB사업부\tOFF\tN\t\tO", 1))
+	rep := <-done
+	must(t, rep.Err)
+	if rep.Target != 0 || host(t, v.e, "web2").Reach || host(t, v.e, "db1").Reach {
+		t.Fatalf("mid-probe changed hosts were applied: rep=%+v web2=%+v db1=%+v", rep, host(t, v.e, "web2"), host(t, v.e, "db1"))
+	}
 }
 
 func TestLineSinkANSIAndKorean(t *testing.T) {

@@ -32,7 +32,7 @@ var (
 	cNeed   = tcell.NewHexColor(0x8ec2ff)
 	cVM     = tcell.NewHexColor(0xb392f0)
 	cPink   = tcell.NewHexColor(0xff79c6)
-	palette = []tcell.Color{tcell.NewHexColor(0xd95926), tcell.NewHexColor(0x199e70), tcell.NewHexColor(0x9085e9), tcell.NewHexColor(0xc98500), tcell.NewHexColor(0xd55181), tcell.NewHexColor(0x39c5cf)}
+	palette = []tcell.Color{tcell.NewHexColor(0xd95926), tcell.NewHexColor(0x199e70), tcell.NewHexColor(0x9085e9), tcell.NewHexColor(0xc98500), tcell.NewHexColor(0xd55181), tcell.NewHexColor(0x8ab46c)}
 )
 
 var statusColor = map[Status]tcell.Color{
@@ -52,7 +52,7 @@ var lowColor = map[tcell.Color]tcell.Color{
 	cRed: tcell.ColorMaroon, cYellow: tcell.ColorOlive, cOrange: tcell.ColorOlive, cGreen: tcell.ColorGreen,
 	cCyan: tcell.ColorTeal, cDone: tcell.ColorTeal, cNeed: tcell.ColorTeal,
 	cVM: tcell.ColorPurple, cPink: tcell.ColorMaroon,
-	palette[0]: tcell.ColorMaroon, palette[1]: tcell.ColorGreen, palette[2]: tcell.ColorPurple, palette[3]: tcell.ColorOlive, palette[4]: tcell.ColorPurple,
+	palette[0]: tcell.ColorMaroon, palette[1]: tcell.ColorGreen, palette[2]: tcell.ColorPurple, palette[3]: tcell.ColorOlive, palette[4]: tcell.ColorPurple, palette[5]: tcell.ColorGreen,
 }
 
 // styleFor 는 칸 색을 터미널 색 수에 맞춘다. 8색 이하에서 선택 줄은 반전으로 보인다.

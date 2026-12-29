@@ -27,7 +27,7 @@ func (e *Engine) render(name, def string, list []string) (string, error) {
 	return strings.NewReplacer("{count}", fmt.Sprint(len(list)), "{today}", e.today(), "{list}", strings.Join(list, "\n")).Replace(t), nil
 }
 
-var ErrNoReady = errors.New("확인 필요 서버가 없습니다")
+var ErrNoReady = errors.New("HW장애(가능/오늘가능) 서버가 없습니다")
 
 // ConfirmRequest 는 '확인 요청 문구'(c 키)다. 점검 중이면 *BusyError.
 func (e *Engine) ConfirmRequest() (string, error) {
@@ -98,7 +98,11 @@ func (s *Snapshot) Summary(now time.Time) string {
 	}
 	last := "점검 기록 없음"
 	if l := s.LastCheck; l != nil {
-		last = fmt.Sprintf("마지막 점검 %s (접속 %d/%d)", l.At, l.OK, l.Target)
+		if l.FaultOnly {
+			last = fmt.Sprintf("마지막 점검 %s (HW장애 접속 %d/%d)", l.At, l.OK, l.Target)
+		} else {
+			last = fmt.Sprintf("마지막 점검 %s (접속 %d/%d)", l.At, l.OK, l.Target)
+		}
 	}
 	return strings.Join(append(out, "", last), "\n")
 }

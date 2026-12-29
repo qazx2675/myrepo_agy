@@ -352,3 +352,47 @@ func TestPerf500(t *testing.T) {
 	fi, _ := os.Stat(v.cfg.statePath())
 	t.Logf("state.json %d KB", fi.Size()/1024)
 }
+
+func TestCliResetLockedAndPreserve(t *testing.T) {
+	v := newEnv(t)
+	memo(t, v.e, "web1", "유지할 메모")
+	_, err := v.e.Record(nil, ParseRecord("web2 INC-KEEP"))
+	must(t, err)
+	v.write("up.txt", "web1\n")
+	must(t, runCheck(t, v.e).Err)
+	beforeRows := len(v.e.Snapshot().Hosts)
+	beforeDaily := len(v.e.Snapshot().Daily)
+
+	l, err := v.open("other").LockCheck()
+	must(t, err)
+	if rc := cliReset(v.e); rc != 1 {
+		l.Release()
+		t.Fatalf("expected cliReset exit 1 when locked, got %d", rc)
+	}
+	l.Release()
+	if rc := cliReset(v.e); rc != 0 {
+		t.Fatalf("expected cliReset exit 0, got %d", rc)
+	}
+	v.e.Refresh()
+	s := v.e.Snapshot()
+	if s.LastCheck != nil || len(s.Hosts) != beforeRows || len(s.Daily) != beforeDaily {
+		t.Fatalf("unexpected state after reset: lc=%+v rows=%d/%d daily=%d/%d", s.LastCheck, len(s.Hosts), beforeRows, len(s.Daily), beforeDaily)
+	}
+	if w1 := host(t, v.e, "web1"); w1.Checked || w1.Reach || w1.HTReal != "" || w1.Memo != "유지할 메모" {
+		t.Fatalf("web1 after reset: %+v", w1)
+	}
+	if w2 := host(t, v.e, "web2"); w2.Inc != "INC-KEEP" || w2.IDate == "" {
+		t.Fatalf("web2 handover lost after reset: %+v", w2)
+	}
+}
+
+func TestRecordBatchDedupAndBlankInc(t *testing.T) {
+	v := newEnv(t)
+	_, err := v.e.Record(nil, ParseRecord("web1 INC-1\nweb1 INC-1\nweb2\n"))
+	must(t, err)
+	v.e.Refresh()
+	log := strings.Join(v.e.Snapshot().Log, "\n")
+	if !strings.Contains(log, "[이관] 이관 2대 · web1, web2 (INC-1, 미입력 포함)") {
+		t.Fatalf("unexpected batch [이관] log:\n%s", log)
+	}
+}

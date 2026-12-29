@@ -19,9 +19,10 @@ const (
 )
 
 type LastCheck struct {
-	At     string `json:"at"`
-	Target int    `json:"target"`
-	OK     int    `json:"ok"`
+	At        string `json:"at"`
+	Target    int    `json:"target"`
+	OK        int    `json:"ok"`
+	FaultOnly bool   `json:"faultOnly,omitempty"`
 }
 
 // Record 는 서버 한 대의 저장 값이다. Info 는 목록에서 지워진 뒤에도 이력에 쓴다.
@@ -156,9 +157,16 @@ func (e *Engine) transact(change func(*State) error) (err error) {
 		}
 	}
 	if cl != nil {
-		if werr := e.applyListCleanup(cl.cleaned); werr != nil {
-			st.Log = append(st.Log, fmt.Sprintf("%s [목록] 중복 호스트 %d건 파일 정리 실패 (%s): %v", e.stamp(), len(cl.deduped), strings.Join(cl.deduped, ", "), werr))
-		} else {
+		werr := e.applyListCleanup(cl)
+		switch {
+		case errors.Is(werr, errListChanged):
+			e.listStamp = stamp{} // 외부 변경 감지: 덮어쓰지 않고 다음 갱신에서 다시 읽는다
+		case werr != nil:
+			if e.cleanupFailStamp != e.listStamp {
+				e.cleanupFailStamp = e.listStamp
+				st.Log = append(st.Log, fmt.Sprintf("%s [목록] 중복 호스트 %d건 파일 정리 실패 (%s): %v", e.stamp(), len(cl.deduped), strings.Join(cl.deduped, ", "), werr))
+			}
+		default:
 			st.Log = append(st.Log, fmt.Sprintf("%s [목록] 중복 호스트 %d건 정리 · 최신(하단) 행 유지 (%s)", e.stamp(), len(cl.deduped), strings.Join(cl.deduped, ", ")))
 			for _, h := range cl.deduped {
 				e.hist(st, h, "중복 호스트 정리 (하단 최신 행 유지)")

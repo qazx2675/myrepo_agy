@@ -289,6 +289,10 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) CheckR
 func (e *Engine) RunCheckMode(ctx context.Context, l *CheckLock, kind string, faultOnly bool, onProgress func(done, total int, host string)) (rep CheckReport) {
 	defer l.Release()
 	start := e.now()
+	logKind := kind
+	if faultOnly {
+		logKind = kind + "(HW장애)"
+	}
 	defer func() {
 		status := fmt.Sprintf("완료 대상 %d 접속 %d", rep.Target, rep.OK)
 		if rep.Why != "" {
@@ -297,7 +301,7 @@ func (e *Engine) RunCheckMode(ctx context.Context, l *CheckLock, kind string, fa
 		if rep.Err != nil {
 			status = "실패 " + rep.Err.Error()
 		}
-		if err := e.appendLog(start, kind+" "+status); err != nil {
+		if err := e.appendLog(start, logKind+" "+status); err != nil {
 			rep.Warn = append(rep.Warn, "check.log 에 기록하지 못했습니다: "+err.Error())
 		}
 	}()
@@ -412,8 +416,8 @@ func (e *Engine) RunCheckMode(ctx context.Context, l *CheckLock, kind string, fa
 		if len(todayReadyHosts) > 0 {
 			suffix = " (" + strings.Join(todayReadyHosts, ", ") + ")"
 		}
-		st.LastCheck = &LastCheck{at, rep.Target, rep.OK}
-		st.Log = append(st.Log, fmt.Sprintf("%s [점검] 접속 %d/%d대 · HW장애 %d대 · 오늘가능 %d대%s", at, rep.OK, rep.Target, faultN, len(todayReadyHosts), suffix))
+		st.LastCheck = &LastCheck{At: at, Target: rep.Target, OK: rep.OK, FaultOnly: faultOnly}
+		st.Log = append(st.Log, fmt.Sprintf("%s [점검] 접속 %d/%d대 · HW장애 %d대 · 오늘가능 %d대 · %s%s", at, rep.OK, rep.Target, faultN, len(todayReadyHosts), logKind, suffix))
 		return nil
 	})
 	if err != nil {

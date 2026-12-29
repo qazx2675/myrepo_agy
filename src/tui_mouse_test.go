@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -381,6 +382,85 @@ func TestKeyBarFits(t *testing.T) {
 		last = d[len(d)-1]
 		if !strings.Contains(last, "[필터]") || !strings.Contains(last, "Esc 복귀") || width(last) > size[0] {
 			t.Fatalf("%v filter bar invalid (%d): %q", size, width(last), last)
+		}
+	}
+}
+
+func TestReviewGUIRegressions(t *testing.T) {
+	v := mockEnv(t)
+	x := newTester(t, v.e, 120, 42)
+
+	// 1) filterMode 중 배경 클릭 및 휠 스크롤 차단
+	x.u.filterMode = true
+	x.u.draw()
+	x.click("2026-12-12", 0, 12)
+	if x.u.filter != "" {
+		t.Fatalf("filterMode leaked click: %s", x.u.filter)
+	}
+	selBefore := x.u.sel
+	x.mouseEv(20, 30, tcell.WheelDown)
+	if x.u.sel != selBefore {
+		t.Fatalf("filterMode leaked wheel: %d -> %d", selBefore, x.u.sel)
+	}
+	x.press(tcell.KeyEscape)
+
+	// 2) 전역 상태별 대수 행 클릭 시 서비스일/이관일 필터 해제
+	x.u.filter = "2026-12-12"
+	x.u.handoverFilter = "2026-12-23"
+	x.u.recalc()
+	x.u.draw()
+	x.click("HW장애(오늘가능)", 0, 1)
+	if x.u.filter != "" || x.u.handoverFilter != "" || x.u.exactStatus != TodayReady || len(x.u.vis) != 1 || x.u.vis[0].Host != "db-a02" {
+		t.Fatalf("exactStatus did not clear dates: filter=%q handover=%q exact=%s vis=%v", x.u.filter, x.u.handoverFilter, x.u.exactStatus, x.u.vis)
+	}
+	x.press(tcell.KeyEscape)
+
+	// 3) 인라인 검색창 클릭 포커스 + 붙여넣기 실시간 필터
+	x.click("검색: 호스트명", 0, 26)
+	if !x.u.searchFocus {
+		t.Fatal("검색창 클릭 포커스 실패")
+	}
+	x.paste("메인보드")
+	if x.u.search != "메인보드" || len(x.u.vis) != 1 || x.u.vis[0].Host != "web-b03" {
+		t.Fatalf("search paste failed: search=%q vis=%v", x.u.search, x.u.vis)
+	}
+	x.press(tcell.KeyEscape, tcell.KeyEscape)
+
+	// 4) memoDlg 96x26 폭 제한
+	x.scr.SetSize(96, 26)
+	x.event(tcell.NewEventResize(96, 26))
+	x.press("m")
+	x.has(" 메모")
+	if cx, _, ok := x.scr.GetCursor(); !ok || cx >= 96 {
+		t.Fatalf("memoDlg cursor out of bounds: ok=%v cx=%d", ok, cx)
+	}
+	x.press(tcell.KeyEscape)
+
+	// 5) progressDlg 작업 완료 직후 Enter 가 다른 버튼을 오실행하지 않음
+	v.write("sleep", "0.2")
+	x.press("r", "p")
+	x.has("응답 ")
+	x.job()
+	x.u.dlg.key(x.u, tcell.NewEventKey(tcell.KeyEnter, 0, 0))
+	if x.u.job != nil || len(x.copies) != 0 {
+		t.Fatalf("progressDlg Enter raced after job completion: job=%v copies=%v", x.u.job, x.copies)
+	}
+	x.press(tcell.KeyEscape)
+
+	// 6) 96x26, 120대 환경에서 상자 오른쪽 테두리 정렬 확인
+	var list strings.Builder
+	for i := range 120 {
+		fmt.Fprintf(&list, "2026-12-%02d,m%d,DELL,host-%03d,web,A사업부,ON,N\n", 1+i%3, i%2, i)
+	}
+	v.write("servers.txt", list.String())
+	v.e.Refresh()
+	x.u.update(nil)
+	x.scr.SetSize(96, 26)
+	x.event(tcell.NewEventResize(96, 26))
+	lines := strings.Split(x.dump(), "\n")
+	for y := 1; y < 25; y++ {
+		if width(lines[y]) != 96 {
+			t.Fatalf("96x26 120-host line %d width=%d: %q", y, width(lines[y]), lines[y])
 		}
 	}
 }

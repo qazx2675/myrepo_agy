@@ -118,6 +118,8 @@ func (u *ui) setExactStatus(st Status) {
 	} else {
 		u.exactStatus = st
 		u.statusFilter = ""
+		u.filter = ""
+		u.handoverFilter = ""
 	}
 	u.resetSel()
 }
@@ -126,6 +128,12 @@ func (u *ui) setCategoryFilter(f string) {
 	u.statusFilter = f
 	if f != "" {
 		u.exactStatus = ""
+		if u.tab == 3 {
+			u.tab = 1
+		}
+	}
+	if f == "fault" || f == "today_ok" || f == "plan" {
+		u.handoverFilter = ""
 	}
 	u.resetSel()
 	if f == "" {
@@ -165,10 +173,11 @@ func (u *ui) clearAllFilters() {
 }
 
 func (u *ui) openProgress() {
-	u.dlg = &progressDlg{focus: 0}
+	d := &progressDlg{focus: 0, wasRunning: u.job != nil}
 	if u.job != nil {
-		u.dlg.(*progressDlg).focus = 1 // '계속 보기 (Esc)' 기본 포커스
+		d.focus = 1 // '계속 보기 (Esc)' 기본 포커스
 	}
+	u.dlg = d
 }
 
 func (u *ui) key(ev *tcell.EventKey) {
