@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ type Config struct {
 // LoadConfig 는 dir/srv_handover.conf (KEY=value) 를 읽는다. 파일이 없으면 기본값을 쓴다.
 func LoadConfig(dir string) (Config, error) {
 	c := Config{Dir: dir, Gossh: "/usr/local/bin/gossh", List: "servers.txt", Data: "data", CheckTimeout: 5 * time.Minute}
+	gosshSet := false
 	b, err := os.ReadFile(filepath.Join(dir, confName))
 	if err != nil && !os.IsNotExist(err) {
 		return c, err
@@ -47,6 +49,7 @@ func LoadConfig(dir string) (Config, error) {
 		switch strings.TrimSpace(k) {
 		case "GOSSH":
 			c.Gossh = v
+			gosshSet = true
 		case "LIST":
 			c.List = v
 		case "DATA":
@@ -73,6 +76,13 @@ func LoadConfig(dir string) (Config, error) {
 	// 경로 없이 이름만 쓰면 PATH 에서 찾는다. gossh 는 임시 폴더에서 실행되므로 상대 경로는 절대 경로로 바꾼다.
 	if strings.Contains(c.Gossh, "/") {
 		c.Gossh = abs(c.Gossh)
+	}
+	if !gosshSet {
+		if _, err := os.Stat(c.Gossh); err != nil {
+			if p, err := exec.LookPath("gossh"); err == nil {
+				c.Gossh = p
+			}
+		}
 	}
 	return c, nil
 }

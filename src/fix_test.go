@@ -82,7 +82,7 @@ func TestHostLines(t *testing.T) {
 
 // 대상 조사 명령은 csh/tcsh 에서도 돌아야 한다.
 func TestRemoteCmdNoShAssign(t *testing.T) {
-	if !strings.Contains(remoteCmd, "; env LANG=C lscpu") {
+	if !strings.Contains(remoteCmd, "; env LC_ALL=C LANG=C lscpu") {
 		t.Fatal(remoteCmd)
 	}
 }

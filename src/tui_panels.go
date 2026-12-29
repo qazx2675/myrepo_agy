@@ -69,7 +69,7 @@ func (u *ui) recalc() {
 			}
 		}
 	}
-	u.vis = s.Visible(u.filter, u.hideDone)
+	u.vis = FilterHosts(s.Visible(u.filter, u.hideDone), u.statusFilter, u.search)
 	for i, h := range u.vis {
 		if h.Host == u.selHost {
 			u.sel = i
@@ -195,6 +195,9 @@ func (u *ui) drawTop(c *canvas) {
 	if n := s.Count(Ready); n > 0 {
 		x = c.put(x+2, 0, fmt.Sprintf("! 확인 필요 %d", n), cYellow, opt{cBar, true})
 	}
+	if n := s.Count(Unreachable); n > 0 {
+		x = c.put(x+2, 0, fmt.Sprintf("접속불가 %d", n), cPink, opt{cBar, true})
+	}
 	if n := s.HTMismatch(); n > 0 {
 		c.put(x+2, 0, fmt.Sprintf("HT 불일치 %d", n), cRed, opt{cBar, true})
 	}
@@ -217,7 +220,7 @@ func (u *ui) drawStates(c *canvas) {
 		c.put(32+e-len(num), y, num, cWhite, opt{bold: true})
 		c.put(33+e, y, "대", cDim)
 	}
-	c.put(2, 10+l.top, fmt.Sprintf("HW장애 %d / 전체 %d", s.Faults(), len(s.Hosts)), cDim)
+	c.put(2, 11+l.top, " "+cut(fmt.Sprintf("HW장애 %d / 전체 %d", s.Faults(), len(s.Hosts)), l.states-6)+" ", cDim)
 }
 
 var (
@@ -233,13 +236,13 @@ func (u *ui) drawGauge(c *canvas) {
 	bx, bw := l.states, l.gauge
 	ox := bx + bw/2 - 60
 	c.box(bx, 1, bw, 11+l.top, "서비스 현황 · 전체 서비스일자 합계")
-	total, bad, done := len(s.Hosts), s.Faults(), 0
+	total, bad, unreach, done := len(s.Hosts), s.Faults(), s.Count(Unreachable), 0
 	for _, h := range s.Hosts {
 		if h.IsDone() {
 			done++
 		}
 	}
-	rest := total - done - bad
+	rest := total - done - bad - unreach
 	const cw, ch = 8.4, 19.0 // 시안의 글자 칸 크기. 반원의 가로세로 비율을 정한다
 	rows := 7 + l.top        // 반원이 쓰는 줄 수
 	cx, cy, R := 60*cw, float64(2+rows)*ch, float64(rows)*ch
@@ -254,7 +257,7 @@ func (u *ui) drawGauge(c *canvas) {
 		for _, p := range []struct {
 			n int
 			c tcell.Color
-		}{{done, cDone}, {bad, cRed}} {
+		}{{done, cDone}, {bad, cRed}, {unreach, cPink}} {
 			if t < float64(p.n) {
 				return p.c
 			}
@@ -333,22 +336,54 @@ func (u *ui) drawGauge(c *canvas) {
 	}
 	c.put(bx+bw-7, 2, "접속", cDim)
 	c.put(min(bx+bw-7, bx+bw-2-width(reach)), 3, reach, cWhite, bold)
-	names, gap := []string{"서비스완료", "HW장애", "서비스 전"}, 2
-	if s.Count(VM) > 0 {
-		names[2] = "전·VM"
+	type legend struct {
+		fg   tcell.Color
+		text string
 	}
-	nums := []string{fmt.Sprint(done), fmt.Sprint(bad), fmt.Sprint(rest)}
-	digits := len(nums[0]) + len(nums[1]) + len(nums[2])
-	if digits > 6 { // 대수가 길면 줄인다. 안쪽은 45칸이다
+	var items []legend
+	gap := 2
+	if unreach > 0 {
+		restLabel := "전"
+		if s.Count(VM) > 0 {
+			restLabel = "전·VM"
+		}
 		gap = 1
+		items = []legend{
+			{cDone, fmt.Sprintf("완료 %d", done)},
+			{cRed, fmt.Sprintf("장애 %d", bad)},
+			{cPink, fmt.Sprintf("불가 %d", unreach)},
+			{cDim, fmt.Sprintf("%s %d", restLabel, rest)},
+		}
+	} else {
+		names := []string{"서비스완료", "HW장애", "서비스 전"}
+		if s.Count(VM) > 0 {
+			names[2] = "전·VM"
+		}
+		nums := []string{fmt.Sprint(done), fmt.Sprint(bad), fmt.Sprint(rest)}
+		digits := len(nums[0]) + len(nums[1]) + len(nums[2])
+		if digits > 6 { // 대수가 길면 줄인다. 안쪽은 45칸이다
+			gap = 1
+		}
+		if digits > 9 {
+			names = []string{"완료", "HW장애", "전"}
+		}
+		items = []legend{
+			{cDone, names[0] + " " + nums[0]},
+			{cRed, names[1] + " " + nums[1]},
+			{cDim, names[2] + " " + nums[2]},
+		}
 	}
-	if digits > 9 {
-		names = []string{"완료", "HW장애", "전"}
+	lw := 0
+	for i, it := range items {
+		if i > 0 {
+			lw += gap
+		}
+		lw += 2 + width(it.text)
 	}
-	x := bx + 1 + gap + (bw-48)/2
-	for i, fg := range []tcell.Color{cDone, cRed, cDim} {
-		x = c.put(x, 9+l.top, "■", fg)
-		x = c.put(x+1, 9+l.top, names[i]+" "+nums[i], cFg) + gap
+	x := bx + max(2, (bw-lw)/2)
+	for _, it := range items {
+		x = c.put(x, 9+l.top, "■", it.fg)
+		x = c.put(x+1, 9+l.top, it.text, cFg) + gap
 	}
 	x = max(bx+26, c.put(bx+2, 10+l.top, last+" · 다음 "+u.slot, cCyan)+1)
 	if n := len(s.Missed); n > 0 {
@@ -451,7 +486,11 @@ func (u *ui) drawDates(c *canvas) {
 		c.put(22+barW, y, fmt.Sprintf("%d/%d", d.Done, d.Total), cFg, o)
 		switch d.Rank {
 		case 0:
-			c.put(39+e, y, fmt.Sprintf("장애 %d", d.Fault), cRed, o)
+			if d.Fault > 0 {
+				c.put(39+e, y, fmt.Sprintf("장애 %d", d.Fault), cRed, o)
+			} else {
+				c.put(39+e, y, fmt.Sprintf("불가 %d", d.Unreach), cPink, o)
+			}
 		case 1:
 			if rem := d.Total - d.Done; rem == d.VM {
 				c.put(39+e, y, fmt.Sprintf("VM %d", d.VM), cDim, o)
@@ -489,7 +528,7 @@ func (u *ui) drawVendors(c *canvas) {
 
 	type row struct {
 		vendor, model string
-		n             [4]int // 완료, HW장애, 전 불가, 전 가능
+		n             [5]int // 완료, HW장애, 접속불가, 전/VM 불가, 전 가능
 	}
 	by := map[string]*row{}
 	var rows []*row
@@ -502,14 +541,16 @@ func (u *ui) drawVendors(c *canvas) {
 			by[k] = &row{vendor: h.Vendor, model: h.Model}
 			rows = append(rows, by[k])
 		}
-		i := 2
+		i := 3
 		switch {
 		case h.IsDone():
 			i = 0
 		case h.Fault():
 			i = 1
+		case h.Status == Unreachable:
+			i = 2
 		case h.Status == PlanOK:
-			i = 3
+			i = 4
 		}
 		by[k].n[i]++
 	}
@@ -518,7 +559,7 @@ func (u *ui) drawVendors(c *canvas) {
 	})
 	top := 1
 	for _, r := range rows {
-		top = max(top, r.n[0]+r.n[1]+r.n[2]+r.n[3])
+		top = max(top, r.n[0]+r.n[1]+r.n[2]+r.n[3]+r.n[4])
 	}
 	more := len(rows) - lines
 	if more > 0 {
@@ -526,7 +567,7 @@ func (u *ui) drawVendors(c *canvas) {
 	}
 	nums, nw := make([]string, len(rows)), 6
 	for i, r := range rows {
-		nums[i] = fmt.Sprintf("%d/%d/%d", r.n[0], r.n[1], r.n[2]+r.n[3])
+		nums[i] = fmt.Sprintf("%d/%d/%d", r.n[0], r.n[1], r.n[2]+r.n[3]+r.n[4])
 		nw = max(nw, len(nums[i]))
 	}
 	barW := max(4, 20-nw) + e - mw
@@ -539,7 +580,7 @@ func (u *ui) drawVendors(c *canvas) {
 		prev = r.vendor
 		c.put(58+ox, y, cut(r.model, 7+mw), cFg)
 		cum, at := 0, 0
-		for j, fg := range []tcell.Color{cDone, cRed, cDim, cGreen} {
+		for j, fg := range []tcell.Color{cDone, cRed, cPink, cDim, cGreen} {
 			cum += r.n[j]
 			for end := int(float64(cum)/float64(top)*float64(barW) + .5); at < end; at++ {
 				c.set(66+ox+mw+at, y, cell{r: '▆', fg: fg})
@@ -633,7 +674,16 @@ func (u *ui) drawList(c *canvas, x, y, w, h int) {
 	s := u.snap
 	title := "서버 목록"
 	if u.filter != "" {
-		title += " · " + u.filter + " 만 (Esc 해제)"
+		title += " · " + u.filter + " 만"
+	}
+	if u.statusFilter != "" {
+		title += " · 상태:" + StatusFilterLabel(u.statusFilter)
+	}
+	if u.search != "" {
+		title += " · 검색:" + u.search
+	}
+	if u.filter != "" || u.statusFilter != "" || u.search != "" {
+		title += " (Esc 해제)"
 	}
 	if u.hideDone {
 		title += " · 완료 숨김"
@@ -764,11 +814,14 @@ func (u *ui) drawDetail(c *canvas, x, y, w, h int) {
 	if v.HTBad() {
 		htFg = cRed
 	}
-	reach := "불가"
-	if v.VM {
+	reach := "미점검"
+	switch {
+	case v.VM:
 		reach = "점검 제외 (VM)"
-	} else if v.Reach {
+	case v.Reach:
 		reach = strings.TrimSpace("가능 " + v.SeenAt)
+	case v.Checked:
+		reach = "불가"
 	}
 	vmText := "-"
 	if v.VM {
@@ -888,7 +941,7 @@ func (u *ui) drawKeys(c *canvas, h int) {
 		return func() { u.key(tcell.NewEventKey(k, r, 0)) }
 	}
 	// 120칸에 모두 들어가야 한다
-	for _, k := range [][2]string{{"↑↓", "선택"}, {"Enter", "다음"}, {"i", "이관 기록"}, {"c", "요청 문구"}, {"e", "엑셀 복사"}, {"s", "요약"}, {"[", "이전일"}, {"]", "다음일"}, {"r", "점검"}, {"m", "메모"}, {"h", "완료숨김"}, {"b", "반원"}, {"q", "종료"}} {
+	for _, k := range [][2]string{{"↑↓", "선택"}, {"Enter", "다음"}, {"i", "이관"}, {"c", "요청"}, {"e", "엑셀"}, {"s", "요약"}, {"[", "이전"}, {"]", "다음"}, {"f", "필터"}, {"/", "검색"}, {"r", "새로고침"}, {"m", "메모"}, {"h", "숨김"}, {"b", "반원"}, {"q", "종료"}} {
 		start := x
 		x = c.put(x, h-1, k[0], cGreen, opt{cBar, true})
 		x = c.put(x+1, h-1, k[1], cDim, opt{bg: cBar})

@@ -67,7 +67,7 @@ func ExcelText(list []Host) string {
 // ExcelChoice 는 e 키의 선택지다. one 은 선택 서버(완료일 때), today 는 오늘 기록.
 // 둘 다 있고 서로 다르면 화면에서 물어본다.
 func (s *Snapshot) ExcelChoice(selected string) (one *Host, today []Host) {
-	if h, ok := s.Host(selected); ok && h.IsDone() {
+	if h, ok := s.Host(selected); ok && (h.IsDone() || h.Status == Unreachable) {
 		one = &h
 	}
 	return one, s.filter(func(h Host) bool { return h.IDate == s.Today })
@@ -77,7 +77,7 @@ func (s *Snapshot) ExcelChoice(selected string) (one *Host, today []Host) {
 func (s *Snapshot) Summary(now time.Time) string {
 	out := []string{
 		"서버 이관 현황 (" + now.In(kst).Format("2006-01-02 15:04") + ")",
-		fmt.Sprintf("전체 %d대 · HW장애 %d대 · 서비스 전 %d대", len(s.Hosts), s.Faults(), s.Count(Plan)+s.Count(PlanOK)),
+		fmt.Sprintf("전체 %d대 · HW장애 %d대 · 접속불가 %d대 · 서비스 전 %d대", len(s.Hosts), s.Faults(), s.Count(Unreachable), s.Count(Plan)+s.Count(PlanOK)),
 		"",
 		"[상태별]",
 	}
@@ -89,7 +89,11 @@ func (s *Snapshot) Summary(now time.Time) string {
 		tail := "완료"
 		switch d.Rank {
 		case 0:
-			tail = fmt.Sprintf("장애 %d", d.Fault)
+			if d.Fault > 0 {
+				tail = fmt.Sprintf("장애 %d", d.Fault)
+			} else {
+				tail = fmt.Sprintf("불가 %d", d.Unreach)
+			}
 		case 1:
 			if rem := d.Total - d.Done; rem == d.VM {
 				tail = fmt.Sprintf("VM %d", d.VM)

@@ -10,7 +10,7 @@ import (
 )
 
 // 한글 입력 상태에서 누른 키도 같은 자리의 영문 키로 받는다.
-var jamo = map[rune]rune{'ㅑ': 'i', 'ㅊ': 'c', 'ㄷ': 'e', 'ㄱ': 'r', 'ㅡ': 'm', 'ㅗ': 'h', 'ㅠ': 'b', 'ㅂ': 'q', 'ㄴ': 's'}
+var jamo = map[rune]rune{'ㅑ': 'i', 'ㅊ': 'c', 'ㄷ': 'e', 'ㄱ': 'r', 'ㅡ': 'm', 'ㅗ': 'h', 'ㅠ': 'b', 'ㅂ': 'q', 'ㄴ': 's', 'ㄹ': 'f'}
 
 func (u *ui) handle(ev tcell.Event) {
 	switch ev := ev.(type) {
@@ -72,6 +72,23 @@ func (u *ui) setFilter(date string) {
 	u.resetSel()
 }
 
+func (u *ui) stepStatusFilter() {
+	at := 0
+	for i, f := range statusFilters {
+		if f == u.statusFilter {
+			at = i
+			break
+		}
+	}
+	u.statusFilter = statusFilters[(at+1)%len(statusFilters)]
+	u.resetSel()
+	if u.statusFilter == "" {
+		u.msg = "상태 필터 해제 (전체 보기)"
+	} else {
+		u.msg = fmt.Sprintf("상태 필터: %s (%d대)", StatusFilterLabel(u.statusFilter), len(u.vis))
+	}
+}
+
 func (u *ui) resetSel() {
 	u.sel, u.listTop, u.selHost = 0, 0, ""
 	u.recalc()
@@ -110,7 +127,8 @@ func (u *ui) key(ev *tcell.EventKey) {
 	case tcell.KeyEnd:
 		step(1 << 20)
 	case tcell.KeyEscape:
-		u.setFilter("")
+		u.filter, u.statusFilter, u.search = "", "", ""
+		u.resetSel()
 	case tcell.KeyEnter:
 		u.next()
 	case tcell.KeyRune:
@@ -125,6 +143,10 @@ func (u *ui) key(ev *tcell.EventKey) {
 			u.stepDate(-1)
 		case ']':
 			u.stepDate(1)
+		case 'f':
+			u.stepStatusFilter()
+		case '/':
+			u.dlg = &filterDlg{ed: newEditor(u.search, false)}
 		case 'h':
 			u.hideDone = !u.hideDone
 			u.resetSel()
@@ -137,7 +159,7 @@ func (u *ui) key(ev *tcell.EventKey) {
 		case 'i':
 			u.openRecord("")
 		case 'r':
-			u.check()
+			u.refresh()
 		case 'm':
 			u.memo()
 		case 's':
@@ -197,7 +219,12 @@ func (u *ui) lockCheck() (*CheckLock, string) {
 	return l, ""
 }
 
-func (u *ui) check() {
+func (u *ui) refresh() {
+	u.reload()
+	u.startCheck(true)
+}
+
+func (u *ui) startCheck(showDialog bool) {
 	l, why := u.lockCheck()
 	if l == nil {
 		u.msg = why
@@ -206,9 +233,13 @@ func (u *ui) check() {
 	u.startJob("점검", fmt.Sprintf(" · 대상 %d대", len(u.snap.Targets())), func(ctx context.Context) func() {
 		rep := u.e.RunCheck(ctx, l, "수동")
 		return func() {
-			u.queue = append(u.queue, func() {
-				u.dlg = &textDlg{title: "점검 결과 · 이전 점검과 달라진 것", body: rep.Text(), buttons: []button{closeButton}}
-			})
+			if showDialog || rep.Err != nil {
+				u.queue = append(u.queue, func() {
+					u.dlg = &textDlg{title: "점검 결과 · 이전 점검과 달라진 것", body: rep.Text(), buttons: []button{closeButton}}
+				})
+				return
+			}
+			u.msg = fmt.Sprintf("초기 조사 완료 · 대상 %d대 · 접속 %d대", rep.Target, rep.OK)
 		}
 	})
 }
@@ -280,8 +311,10 @@ func (u *ui) next() {
 		u.msg = "서비스 전입니다. 서비스일자 다음 날부터 HW장애로 봅니다"
 	case VM:
 		u.msg = "VM 서버는 점검 대상에서 제외됩니다. 이관 완료는 i 로 기록하세요"
+	case Unreachable:
+		u.msg = "투입 완료 서버이나 접속 불가 상태입니다. r 로 다시 확인하세요"
 	case Down:
-		u.msg = "접속이 안 되는 서버입니다. r 로 점검하세요"
+		u.msg = "HW장애(접속 불가) 서버입니다. r 로 새로고침하세요"
 	case Ready:
 		l, err := u.e.LockHosts(h.Host)
 		if err != nil {
@@ -307,8 +340,8 @@ func (u *ui) next() {
 // 두 사람이 같은 요청을 만들지 않도록 처음부터 끝까지 수정 잠금을 가진다.
 func (u *ui) ask() {
 	waiting := func() (names []string) {
-		// 화면 목록과 같은 조건(서비스일자 선택)으로 고른다. 보이지 않는 서버에는 저장하지 않는다
-		for _, h := range u.snap.Visible(u.filter, u.hideDone) {
+		// 화면 목록과 같은 조건(서비스일자·상태·검색 필터)으로 고른다. 보이지 않는 서버에는 저장하지 않는다
+		for _, h := range FilterHosts(u.snap.Visible(u.filter, u.hideDone), u.statusFilter, u.search) {
 			if h.Status == Incident {
 				names = append(names, h.Host)
 			}

@@ -24,8 +24,8 @@ func TestCheck(t *testing.T) {
 	v.write("nothread.txt", "new1\n")
 	r := runCheck(t, v.e)
 	must(t, r.Err)
-	// 대상: web1 web2 db1 (장애) + new1 (서비스 전). db2 는 Y 라 제외
-	if r.Target != 4 || r.OK != 2 || len(r.On) != 2 || len(r.Off) != 0 || r.Same != 2 {
+	// 대상: web1 web2 db1 db2 (투입완료 포함) + new1 (서비스 전). 총 5대
+	if r.Target != 5 || r.OK != 2 || len(r.On) != 2 || len(r.Off) != 0 || r.Same != 3 {
 		t.Fatalf("%+v", r)
 	}
 	if h := host(t, v.e, "web1"); h.Status != Ready || h.HTReal != "ON" || h.SeenAt != "12-26 08:12" {
@@ -37,21 +37,24 @@ func TestCheck(t *testing.T) {
 	if h := host(t, v.e, "web2"); h.Status != Down || h.HTReal != "" {
 		t.Fatal(h)
 	}
+	if h := host(t, v.e, "db2"); h.Status != Unreachable || !h.Checked || h.Reach || h.Fault() {
+		t.Fatal(h)
+	}
 	v.write("up.txt", "web2\n")
 	r = runCheck(t, v.e)
 	must(t, r.Err)
-	want := "대상 4대 (서비스 전 일자는 전체, 지난 일자는 HW장애만) · 접속 1대\n새로 접속됨 1대\n  web2  (2026-12-12, HW장애)\n접속 끊김 2대\n  web1  (2026-12-12, HW장애)\n  new1  (2026-12-28, 서비스 전)\n변화 없음 1대"
+	want := "대상 5대 (VM 제외 전체) · 접속 1대\n새로 접속됨 1대\n  web2  (2026-12-12, HW장애)\n접속 끊김 2대\n  web1  (2026-12-12, HW장애)\n  new1  (2026-12-28, 서비스 전)\n변화 없음 2대"
 	if r.Text() != want {
 		t.Fatal(r.Text())
 	}
 	log := v.read("data/check.log")
-	if strings.Count(log, "\n") != 2 || !strings.HasPrefix(log, "2026-12-26 08:12:00 수동 완료 대상 4 접속 2") {
+	if strings.Count(log, "\n") != 2 || !strings.HasPrefix(log, "2026-12-26 08:12:00 수동 완료 대상 5 접속 2") {
 		t.Fatal(log)
 	}
 	if left, _ := os.ReadDir(v.cfg.tmpDir()); len(left) != 0 {
 		t.Fatal("임시 폴더가 남음", left)
 	}
-	if lc := v.e.Snapshot().LastCheck; lc == nil || lc.Target != 4 || lc.OK != 1 {
+	if lc := v.e.Snapshot().LastCheck; lc == nil || lc.Target != 5 || lc.OK != 1 {
 		t.Fatal(lc)
 	}
 }
@@ -73,7 +76,7 @@ func TestCheckArgs(t *testing.T) {
 	t.Setenv("GOSH_SSH_JUMP", "envjump")
 	must(t, runCheck(t, v.e).Err)
 	args := v.read("args")
-	if !strings.Contains(args, "-t\n10\n-J\nenvjump\necho __SH_OK__; env LANG=C lscpu | grep \"^Thread(s) per core\"\n") || strings.Contains(args, "-script") {
+	if !strings.Contains(args, "-t\n10\n-J\nenvjump\necho __SH_OK__; env LC_ALL=C LANG=C lscpu | grep \"^Thread(s) per core\"\n") || strings.Contains(args, "-script") {
 		t.Fatal(args)
 	}
 	v.write("srv_handover.conf", "JUMP=confjump\n")
@@ -112,7 +115,7 @@ func TestCheckTimeoutKillsGroup(t *testing.T) {
 	r := runCheck(t, v.e)
 	el := time.Since(start)
 	must(t, r.Err)
-	if el > 2500*time.Millisecond || !strings.Contains(r.Text(), "시간 제한으로 중단") || r.Unknown != 3 || len(r.Off) != 0 || r.OK != 2 {
+	if el > 2500*time.Millisecond || !strings.Contains(r.Text(), "시간 제한으로 중단") || r.Unknown != 4 || len(r.Off) != 0 || r.OK != 2 {
 		t.Fatalf("%v %+v", el, r)
 	}
 	if !host(t, v.e, "new1").Reach || !host(t, v.e, "web1").Reach {
@@ -174,7 +177,7 @@ func TestDuringCheck(t *testing.T) {
 	if h := host(t, b, "web1"); h.Memo != "점검 중 메모" || !h.Reach {
 		t.Fatal(h)
 	}
-	if h := host(t, b, "web2"); h.Inc != "INC-7" || h.Status != Done {
+	if h := host(t, b, "web2"); h.Inc != "INC-7" || h.Status != Unreachable {
 		t.Fatal(h)
 	}
 	if b.Snapshot().Checking != nil {
@@ -258,7 +261,7 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 
 	r := runCheck(t, v.e)
 	must(t, r.Err)
-	if r.Target != 4 || r.OK != 2 {
+	if r.Target != 5 || r.OK != 2 {
 		t.Fatalf("unexpected counts: %+v", r)
 	}
 	args := v.read("args")
@@ -273,6 +276,9 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 	}
 	if h := host(t, v.e, "vm-future"); h.Status != Plan || h.Reach || h.HTReal != "" || h.Fault() {
 		t.Fatalf("vm-future: %+v", h)
+	}
+	if h := host(t, v.e, "db2"); h.Status != Unreachable || !h.Checked || h.Fault() {
+		t.Fatalf("db2: %+v", h)
 	}
 	if v.e.Snapshot().Faults() != 4 {
 		t.Fatalf("faults=%d want 4", v.e.Snapshot().Faults())
@@ -310,5 +316,23 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 	r = runCheck(t, v.e)
 	if r.Err != nil || r.Target != 0 || r.OK != 0 {
 		t.Fatalf("vm-only RunCheck: %+v", r)
+	}
+}
+
+func TestLineSinkANSIAndKorean(t *testing.T) {
+	sink := &lineSink{
+		want:    map[string]bool{"h1": true, "h2": true},
+		marked:  map[string]bool{},
+		threads: map[string]int{},
+	}
+	sink.line("\x1b[32mh1: __SH_OK__\x1b[0m")
+	sink.line("\x1b[32mh1: Thread(s) per core:  2\x1b[0m")
+	sink.line("h2: __SH_OK__")
+	sink.line("h2: 코어당 스레드:  1")
+	if !sink.marked["h1"] || sink.threads["h1"] != 2 {
+		t.Fatalf("h1 ANSI parse failed: marked=%v threads=%v", sink.marked["h1"], sink.threads["h1"])
+	}
+	if !sink.marked["h2"] || sink.threads["h2"] != 1 {
+		t.Fatalf("h2 Korean parse failed: marked=%v threads=%v", sink.marked["h2"], sink.threads["h2"])
 	}
 }

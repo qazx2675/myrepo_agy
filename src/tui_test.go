@@ -218,7 +218,7 @@ func other(t *testing.T, path string) func() {
 func TestMainScreen(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
 	t.Log("\n" + x.dump())
-	x.has("srv_handover v1.2.0", " 1 현황   2 서버 목록   3 이력 ", "전체 21 · HW장애 11 · 서비스 전 3  ! 확인 필요 3  HT 불일치 1",
+	x.has("srv_handover v1.3.0", " 1 현황   2 서버 목록   3 이력 ", "전체 21 · HW장애 11 · 서비스 전 3  ! 확인 필요 3  HT 불일치 1",
 		"상태별 대수", "2026년 12월", "점검 08:00 · 다음 14:00", "! 12-25 16:30 누락", "7/14", "■ 2026-12-05  (D+21)  완료 4/6", "app-a01", "■ 서비스완료 7", "오늘 11대")
 	// 모든 줄이 120칸 이하이고 상자 오른쪽 선이 같은 칸에 있다 (한글 줄맞춤)
 	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
@@ -513,7 +513,7 @@ func TestEnterByStatus(t *testing.T) {
 	x.has("서비스 전입니다. 서비스일자 다음 날부터 HW장애로 봅니다")
 	x.sel("gpu-a01")
 	x.press(tcell.KeyEnter)
-	x.has("접속이 안 되는 서버입니다. r 로 점검하세요")
+	x.has("HW장애(접속 불가) 서버입니다. r 로 새로고침하세요")
 	x.sel("app-a01")
 	x.press(tcell.KeyEnter)
 	if len(x.copies) != 1 || !strings.Contains(x.copies[0], "\nY\tINC-예시-0198\t2026-12-22\n") || !strings.Contains(x.copies[0], "1번째 줄 = app-a01  (2026-12-05, DELL 2026002)") {
@@ -596,11 +596,11 @@ func TestMemoAndLocks(t *testing.T) {
 
 func TestCheckKey(t *testing.T) {
 	v := mockEnv(t)
-	v.write("up.txt", "web-d02\ngpu-a01\nweb-b02\napp-b01\napp-c01\ndb-a02\nweb-d01\n")
+	v.write("up.txt", "web-d02\ngpu-a01\nweb-b02\napp-b01\napp-c01\ndb-a02\nweb-d01\napp-a03\napp-a01\napp-a02\ndb-b02\nweb-b01\ndb-a01\n")
 	v.write("sleep", "0.5")
 	x := newTester(t, v.e, 120, 42)
 	x.press("r")
-	x.has("점검 중 · 대상 14대")
+	x.has("점검 중 · 대상 21대")
 	x.press("r")
 	x.has("이 화면에서 점검 중입니다")
 	x.sel("db-b01")
@@ -608,7 +608,7 @@ func TestCheckKey(t *testing.T) {
 	x.job()
 	x.has("db-b01 메모") // 입력 중이면 결과가 화면을 빼앗지 않는다
 	x.press(tcell.KeyEnter)
-	x.has("점검 결과 · 이전 점검과 달라진 것", "대상 14대", "새로 접속됨 2대", "web-d02  (2026-12-26, 서비스 전)", "접속 끊김 1대", "db-e01")
+	x.has("점검 결과 · 이전 점검과 달라진 것", "대상 21대", "새로 접속됨 2대", "web-d02  (2026-12-26, 서비스 전)", "접속 끊김 1대", "db-e01")
 	x.press(tcell.KeyEscape)
 	x.has("점검 08:12")
 	if host(t, v.e, "db-b01").Memo != "점검 중 메모" {
@@ -808,7 +808,7 @@ func TestBannerAndReload(t *testing.T) {
 }
 
 func TestLowColorAndWidth(t *testing.T) {
-	for _, c := range append([]tcell.Color{cFg, cDim, cRed, cYellow, cOrange, cGreen, cCyan, cWhite, cBorder, cDone, cNeed}, palette...) {
+	for _, c := range append([]tcell.Color{cFg, cDim, cRed, cYellow, cOrange, cGreen, cCyan, cWhite, cBorder, cDone, cNeed, cVM, cPink}, palette...) {
 		fg, bg, _ := styleFor(cell{r: 'x', fg: c}, 8).Decompose()
 		if fg == bg || fg == tcell.ColorDefault || fg == tcell.ColorBlack || fg > tcell.ColorSilver || bg != tcell.ColorBlack {
 			t.Errorf("%06x: %v on %v", c.Hex(), fg, bg)
@@ -837,7 +837,7 @@ func TestLowColorAndWidth(t *testing.T) {
 	}
 }
 
-// 실제 loop: 키, 1초 갱신, 신호.
+// 실제 loop: 키, r 수동 새로고침, 신호.
 func TestLoop(t *testing.T) {
 	v := mockEnv(t)
 	x := newTester(t, v.e, 120, 42)
@@ -847,7 +847,11 @@ func TestLoop(t *testing.T) {
 	x.scr.InjectKey(tcell.KeyRune, '2', 0)
 	time.Sleep(200 * time.Millisecond)
 	memo(t, v.open("b"), "app-a01", "다른 사용자 메모")
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
+	x.scr.InjectKey(tcell.KeyRune, 'r', 0) // 자동 감시 대신 r 새로고침으로 반영
+	time.Sleep(400 * time.Millisecond)
+	x.scr.InjectKey(tcell.KeyEscape, 0, 0) // 점검 결과 창 닫기
+	time.Sleep(200 * time.Millisecond)
 	sig <- syscall.SIGTERM
 	if s := <-done; s != syscall.SIGTERM {
 		t.Fatal(s)
@@ -911,6 +915,9 @@ func TestDrawPerf500(t *testing.T) {
 }
 
 func TestTUIVM(t *testing.T) {
+	if statusColor[VM] == statusColor[Plan] {
+		t.Fatal("VM 색상과 전 접속불가 색상이 같음")
+	}
 	v := newEnv(t)
 	v.write("servers.txt", testList+
 		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tY\tVM 서버\tO\n")
@@ -952,5 +959,58 @@ func TestTUIVM(t *testing.T) {
 	x.has("vm1: 완료 · HT OFF (점검 제외)")
 	if h := host(t, v.e, "vm1"); h.Status != VM || h.IsDone() || h.Inc != "INC-VM1" {
 		t.Fatalf("vm1 status after record: %+v", h)
+	}
+}
+
+func TestFilterAndStartupCheck(t *testing.T) {
+	v := newEnv(t)
+	v.write("servers.txt", testList+
+		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tY\tVM 서버\tO\n")
+	v.e.Refresh()
+	x := newTester(t, v.e, 120, 42)
+
+	// 초기 자동 조사(showDialog=false): 성공 시 모달 창 없이 알림 메시지 출력, db2 는 접속불가로 분리
+	x.u.startCheck(false)
+	x.job()
+	if x.u.dlg != nil || !strings.Contains(x.u.msg, "초기 조사 완료 · 대상 5대 · 접속 2대") {
+		t.Fatalf("startup check: dlg=%v msg=%q", x.u.dlg, x.u.msg)
+	}
+	x.has("접속불가 1")
+	x.u.msg = ""
+	x.u.draw()
+	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
+
+	// f: 상태 필터 순환 (fault -> unreach -> vm)
+	x.press("f")
+	x.has("상태:HW장애", "web1")
+	x.hasNot("db2")
+	x.press("f")
+	x.has("상태:접속불가", "db2")
+	x.hasNot("web1")
+	x.press("ㄹ") // 한글 입력 상태 f -> vm
+	x.has("상태:VM", "vm1")
+
+	// Esc 로 모든 필터 해제
+	x.press(tcell.KeyEscape)
+	x.hasNot("상태:")
+	x.has("web1", "db2", "vm1")
+
+	// / 검색 대화창
+	x.press("/")
+	x.has("서버 목록 검색")
+	x.press("메인보드", tcell.KeyEnter)
+	x.has("검색:메인보드", "web1")
+	x.hasNot("db2")
+	x.press(tcell.KeyEscape)
+	x.hasNot("검색:")
+
+	// r 새로고침: servers.txt 변경 반영 + 점검 결과 창 출력
+	time.Sleep(20 * time.Millisecond)
+	v.write("servers.txt", testList+"2026-12-20\tR650\tDELL\tadded1\tweb\tA사업부\tOFF\tN\t추가됨\n")
+	x.press("r")
+	x.job()
+	x.has("점검 결과 · 이전 점검과 달라진 것", "대상 6대")
+	if _, ok := x.u.snap.Host("added1"); !ok {
+		t.Fatal("added1 이 r 새로고침으로 반영되지 않음")
 	}
 }

@@ -240,17 +240,19 @@ func TestMouseKeyBar(t *testing.T) {
 	}{
 		{"↓ 선택", func(x *tester) bool { return x.u.sel == 0 }}, // ↓ 한 번 누른 뒤 ↑ 위치 확인은 아래에서
 		{"Enter 다음", func(x *tester) bool { return x.u.dlg != nil || x.u.msg != "" || len(x.copies) == 1 }},
-		{"i 이관 기록", func(x *tester) bool { _, ok := x.u.dlg.(*recordDlg); return ok }},
-		{"c 요청 문구", func(x *tester) bool { return len(x.copies) == 1 }},
-		{"e 엑셀 복사", func(x *tester) bool { return x.u.dlg != nil || len(x.copies) == 1 || x.u.msg != "" }},
+		{"i 이관", func(x *tester) bool { _, ok := x.u.dlg.(*recordDlg); return ok }},
+		{"c 요청", func(x *tester) bool { return len(x.copies) == 1 }},
+		{"e 엑셀", func(x *tester) bool { return x.u.dlg != nil || len(x.copies) == 1 || x.u.msg != "" }},
 		{"s 요약", func(x *tester) bool {
 			return len(x.copies) == 1 && strings.Contains(x.copies[0], "서버 이관 현황")
 		}},
-		{"[ 이전일", func(x *tester) bool { return x.u.filter == "2026-12-28" }},
-		{"] 다음일", func(x *tester) bool { return x.u.filter == "2026-12-05" }},
-		{"r 점검", func(x *tester) bool { ok := x.u.job != nil; x.job(); return ok }},
+		{"[ 이전", func(x *tester) bool { return x.u.filter == "2026-12-28" }},
+		{"] 다음", func(x *tester) bool { return x.u.filter == "2026-12-05" }},
+		{"f 필터", func(x *tester) bool { return x.u.statusFilter == "fault" }},
+		{"/ 검색", func(x *tester) bool { _, ok := x.u.dlg.(*filterDlg); return ok }},
+		{"r 새로고침", func(x *tester) bool { ok := x.u.job != nil; x.job(); return ok }},
 		{"m 메모", func(x *tester) bool { _, ok := x.u.dlg.(*memoDlg); return ok }},
-		{"h 완료숨김", func(x *tester) bool { return x.u.hideDone }},
+		{"h 숨김", func(x *tester) bool { return x.u.hideDone }},
 		{"b 반원", func(x *tester) bool { return x.u.block }},
 		{"q 종료", func(x *tester) bool { return x.u.quit }},
 	} {
@@ -302,12 +304,13 @@ func TestSummary(t *testing.T) {
 	got := x.u.snap.Summary(v.now)
 	t.Log("\n" + got)
 	want := `서버 이관 현황 (2026-12-26 08:12)
-전체 21대 · HW장애 11대 · 서비스 전 3대
+전체 21대 · HW장애 11대 · 접속불가 0대 · 서비스 전 3대
 
 [상태별]
-접속 불가 7대
-확인 필요 3대
+HW장애(불가) 7대
+HW장애(가능) 3대
 인시던트 대기 1대
+접속불가 0대
 전 접속불가 1대
 전 접속가능 2대
 VM(점검제외) 0대

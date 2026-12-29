@@ -30,10 +30,22 @@ var (
 	cBorder = tcell.NewHexColor(0x3d4756)
 	cDone   = tcell.NewHexColor(0x3987e5)
 	cNeed   = tcell.NewHexColor(0x8ec2ff)
+	cVM     = tcell.NewHexColor(0xb392f0)
+	cPink   = tcell.NewHexColor(0xff79c6)
 	palette = []tcell.Color{tcell.NewHexColor(0xd95926), tcell.NewHexColor(0x199e70), tcell.NewHexColor(0x9085e9), tcell.NewHexColor(0xc98500), tcell.NewHexColor(0xd55181), tcell.NewHexColor(0x39c5cf)}
 )
 
-var statusColor = map[Status]tcell.Color{Down: cRed, Ready: cYellow, Incident: cOrange, Plan: cDim, PlanOK: cGreen, VM: cDim, Need: cNeed, Done: cDone}
+var statusColor = map[Status]tcell.Color{
+	Down:        cRed,
+	Ready:       cYellow,
+	Incident:    cOrange,
+	Unreachable: cPink,
+	Plan:        cDim,
+	PlanOK:      cGreen,
+	VM:          cVM,
+	Need:        cNeed,
+	Done:        cDone,
+}
 
 // lowColor 는 8색 터미널용이다. 어두운 색이 바탕에 묻히지 않게 직접 정한다.
 var lowColor = map[tcell.Color]tcell.Color{
@@ -41,6 +53,7 @@ var lowColor = map[tcell.Color]tcell.Color{
 	cBg: tcell.ColorBlack, cBar: tcell.ColorBlack, cTrack: tcell.ColorBlack,
 	cRed: tcell.ColorMaroon, cYellow: tcell.ColorOlive, cOrange: tcell.ColorOlive, cGreen: tcell.ColorGreen,
 	cCyan: tcell.ColorTeal, cDone: tcell.ColorTeal, cNeed: tcell.ColorTeal,
+	cVM: tcell.ColorPurple, cPink: tcell.ColorMaroon,
 	palette[0]: tcell.ColorMaroon, palette[1]: tcell.ColorGreen, palette[2]: tcell.ColorPurple, palette[3]: tcell.ColorOlive, palette[4]: tcell.ColorPurple,
 }
 

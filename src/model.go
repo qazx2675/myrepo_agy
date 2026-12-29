@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -14,22 +15,53 @@ const NeedRecord = "확인후 기록필요"
 type Status string
 
 const (
-	Down     Status = "down"
-	Ready    Status = "ready"
-	Incident Status = "incident"
-	Plan     Status = "plan"
-	PlanOK   Status = "planok"
-	VM       Status = "vm"
-	Need     Status = "need"
-	Done     Status = "done"
+	Down        Status = "down"
+	Ready       Status = "ready"
+	Incident    Status = "incident"
+	Unreachable Status = "unreachable"
+	Plan        Status = "plan"
+	PlanOK      Status = "planok"
+	VM          Status = "vm"
+	Need        Status = "need"
+	Done        Status = "done"
 )
 
 // Statuses 는 '상태별 대수' 표의 순서다.
-var Statuses = []Status{Down, Ready, Incident, Plan, PlanOK, VM, Need, Done}
+var Statuses = []Status{Down, Ready, Incident, Unreachable, Plan, PlanOK, VM, Need, Done}
 
-var statusShort = map[Status]string{Down: "X 접속불가", Ready: "! 확인필요", Incident: "> 인시대기", Plan: "- 전 접속불가", PlanOK: "+ 전 접속가능", VM: "- VM(제외)", Need: "v 완료(기록필요)", Done: "v 완료"}
-var statusFull = map[Status]string{Down: "접속 불가", Ready: "확인 필요", Incident: "인시던트 대기", Plan: "전 접속불가", PlanOK: "전 접속가능", VM: "VM(점검제외)", Need: "완료(기록필요)", Done: "완료"}
-var statusRank = map[Status]float64{Down: 0, Ready: 1, Incident: 2, Plan: 3, PlanOK: 3.5, VM: 3.8, Need: 4, Done: 5}
+var statusShort = map[Status]string{
+	Down:        "X HW장애(불가)",
+	Ready:       "! HW장애(가능)",
+	Incident:    "> 인시대기",
+	Unreachable: "! 접속불가",
+	Plan:        "- 전 접속불가",
+	PlanOK:      "+ 전 접속가능",
+	VM:          "- VM(제외)",
+	Need:        "v 완료(기록필요)",
+	Done:        "v 완료",
+}
+var statusFull = map[Status]string{
+	Down:        "HW장애(불가)",
+	Ready:       "HW장애(가능)",
+	Incident:    "인시던트 대기",
+	Unreachable: "접속불가",
+	Plan:        "전 접속불가",
+	PlanOK:      "전 접속가능",
+	VM:          "VM(점검제외)",
+	Need:        "완료(기록필요)",
+	Done:        "완료",
+}
+var statusRank = map[Status]float64{
+	Down:        0,
+	Ready:       1,
+	Incident:    2,
+	Unreachable: 2.5,
+	Plan:        3,
+	PlanOK:      3.5,
+	VM:          3.8,
+	Need:        4,
+	Done:        5,
+}
 
 func (s Status) Short() string { return statusShort[s] }
 func (s Status) Full() string  { return statusFull[s] }
@@ -42,7 +74,8 @@ type HostData struct {
 	Memo      string   `json:"memo,omitempty"`
 	SeenAt    string   `json:"seenAt,omitempty"` // MM-DD HH:MM
 	Reach     bool     `json:"reach,omitempty"`
-	HTReal    string   `json:"htReal,omitempty"` // "" 미조사, ON, OFF, ? 확인 불가
+	Checked   bool     `json:"checked,omitempty"` // 1회 이상 접속 점검을 수행했는지
+	HTReal    string   `json:"htReal,omitempty"`  // "" 미조사, ON, OFF, ? 확인 불가
 	Hist      []string `json:"hist,omitempty"`
 }
 
@@ -71,10 +104,10 @@ func DPlus(today, date string) string {
 	return "D-Day"
 }
 
-// 완료 = VM 이 아니고 목록이 Y 이거나 이관 기록이 있음.
-func (h Host) IsDone() bool { return !h.VM && (h.YN == "Y" || h.IDate != "") }
+// 완료 = 정상 완료 또는 기록필요 (접속불가·VM 제외).
+func (h Host) IsDone() bool { return h.Status == Done || h.Status == Need }
 
-// HW장애 = 완료가 아니고 서비스일자가 D+1 이상.
+// HW장애 = 투입여부 N·미이관 상태에서 서비스일자가 D+1 이상. (접속불가와는 별도)
 func (h Host) Fault() bool {
 	return h.Status == Down || h.Status == Ready || h.Status == Incident
 }
@@ -84,6 +117,9 @@ func statusOf(r Row, d HostData, today string) Status {
 	case r.YN == "Y" || d.IDate != "":
 		if r.VM {
 			return VM
+		}
+		if d.Checked && !d.Reach {
+			return Unreachable
 		}
 		if d.IDate != "" && d.Inc == "" {
 			return Need
@@ -120,8 +156,68 @@ func (h Host) HTText() string {
 	return h.HT + " · 일치"
 }
 
-// target 은 점검 대상인지다. VM 은 제외하고, 서비스일자 전·당일은 모두, 지난 일자는 HW장애만.
-func (h Host) target(today string) bool { return !h.VM && (days(today, h.Date) < 1 || h.Fault()) }
+// target 은 점검 대상인지다. VM 을 제외한 모든 서버(투입 완료 포함)를 점검한다.
+func (h Host) target(today string) bool { return !h.VM }
+
+var statusFilters = []string{"", "fault", "unreach", "vm", "plan", "done"}
+
+// StatusFilterLabel 은 상태 필터 표시 이름이다.
+func StatusFilterLabel(f string) string {
+	switch f {
+	case "fault":
+		return "HW장애"
+	case "unreach":
+		return "접속불가"
+	case "vm":
+		return "VM"
+	case "plan":
+		return "서비스 전"
+	case "done":
+		return "완료"
+	}
+	return "전체"
+}
+
+// FilterHosts 는 상태 필터와 검색어로 서버 목록을 거른다.
+func FilterHosts(hosts []Host, statusFilter, search string) []Host {
+	q := strings.ToLower(strings.TrimSpace(search))
+	if statusFilter == "" && q == "" {
+		return hosts
+	}
+	var out []Host
+	for _, h := range hosts {
+		switch statusFilter {
+		case "fault":
+			if !h.Fault() {
+				continue
+			}
+		case "unreach":
+			if h.Status != Unreachable {
+				continue
+			}
+		case "vm":
+			if !h.VM {
+				continue
+			}
+		case "plan":
+			if h.Status != Plan && h.Status != PlanOK {
+				continue
+			}
+		case "done":
+			if !h.IsDone() {
+				continue
+			}
+		}
+		if q != "" {
+			hay := strings.ToLower(strings.Join([]string{h.Host, h.Model, h.Vendor, h.Job, h.BU, h.Note, h.Date, h.Inc, h.Memo}, "\n"))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, h)
+	}
+	return out
+}
 
 // Snapshot 은 한 시점의 화면 자료다. 만든 뒤에는 바뀌지 않는다.
 type Snapshot struct {
@@ -203,13 +299,13 @@ func (s *Snapshot) Dates() []string {
 	return out
 }
 
-// DateStat 은 '서비스 일자별 진행' 한 줄이다. Rank 0 장애 있음, 1 예정 있음, 2 모두 완료.
+// DateStat 은 '서비스 일자별 진행' 한 줄이다. Rank 0 장애/접속불가 있음, 1 예정/VM 있음, 2 모두 완료.
 type DateStat struct {
-	Date                         string
-	Total, Done, Fault, VM, Rank int
+	Date                                  string
+	Total, Done, Fault, Unreach, VM, Rank int
 }
 
-// DateStats 는 HW장애 일자 → 서비스 전 → 모두 완료 순서다.
+// DateStats 는 HW장애/접속불가 일자 → 서비스 전 → 모두 완료 순서다.
 func (s *Snapshot) DateStats() []DateStat {
 	var out []DateStat
 	for _, d := range s.Dates() {
@@ -225,11 +321,14 @@ func (s *Snapshot) DateStats() []DateStat {
 			if h.Fault() {
 				st.Fault++
 			}
+			if h.Status == Unreachable {
+				st.Unreach++
+			}
 			if h.Status == VM {
 				st.VM++
 			}
 		}
-		if st.Fault > 0 {
+		if st.Fault > 0 || st.Unreach > 0 {
 			st.Rank = 0
 		} else if st.Done < st.Total {
 			st.Rank = 1

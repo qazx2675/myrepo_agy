@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	marker    = "__SH_OK__"
-	remoteCmd = `echo __SH_OK__; env LANG=C lscpu | grep "^Thread(s) per core"`
-	threadKey = "Thread(s) per core:"
+	marker       = "__SH_OK__"
+	remoteCmd    = `echo __SH_OK__; env LC_ALL=C LANG=C lscpu | grep "^Thread(s) per core"`
+	threadKey    = "Thread(s) per core:"
+	threadKeyKor = "코어당 스레드:"
 )
 
 // probe 는 gossh 한 번의 결과다.
@@ -29,11 +30,12 @@ type probe struct {
 	warn    string            // 점검은 했지만 알려야 할 것
 }
 
-// jumpSink 는 gossh 표준 오류에서 점프 서버 자체의 실패 안내만 찾는다. 이때도 gossh 는 0 으로 끝난다.
+// jumpSink 는 gossh 표준 오류에서 점프 서버 자체의 실패 안내와 첫 오류 줄을 찾는다.
 // 줄마다 maxErrLine 바이트까지만 가지고 있는다.
 type jumpSink struct {
-	buf []byte
-	why string
+	buf      []byte
+	why      string
+	firstErr string
 }
 
 const (
@@ -54,9 +56,12 @@ func (s *jumpSink) Write(p []byte) (int, error) {
 
 func (s *jumpSink) line() {
 	// 색 코드가 앞뒤에 붙을 수 있다. "[점프] 점프 서버 접속 실패: ..." 와 "[점프] 점프 서버가 TCP 포워딩을 ..." 이 실패 안내다
-	l := ansiRe.ReplaceAllString(strings.ToValidUTF8(string(s.buf), ""), "")
+	l := strings.TrimSpace(ansiRe.ReplaceAllString(strings.ToValidUTF8(string(s.buf), ""), ""))
 	s.buf = s.buf[:0]
-	if t, ok := strings.CutPrefix(strings.TrimSpace(l), jumpTag); ok && s.why == "" && strings.HasPrefix(t, "점프 서버") {
+	if l != "" && s.firstErr == "" {
+		s.firstErr = l
+	}
+	if t, ok := strings.CutPrefix(l, jumpTag); ok && s.why == "" && strings.HasPrefix(t, "점프 서버") {
 		s.why = t
 	}
 }
@@ -84,16 +89,22 @@ func (s *lineSink) Write(p []byte) (int, error) {
 }
 
 func (s *lineSink) line(l string) {
-	host, text, ok := strings.Cut(strings.TrimRight(l, "\r"), ": ")
+	l = ansiRe.ReplaceAllString(strings.TrimRight(l, "\r"), "")
+	host, text, ok := strings.Cut(l, ": ")
 	if !ok || !s.want[host] {
 		return
 	}
 	text = strings.TrimSpace(text)
 	if text == marker {
 		s.marked[host] = true
-	} else if v, ok := strings.CutPrefix(text, threadKey); ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			s.threads[host] = n
+		return
+	}
+	for _, key := range []string{threadKey, threadKeyKor} {
+		if v, ok := strings.CutPrefix(text, key); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				s.threads[host] = n
+			}
+			return
 		}
 	}
 }
@@ -173,6 +184,9 @@ func (e *Engine) gossh(ctx context.Context, hosts []string) (probe, error) {
 	case errors.As(werr, &exit) && !exit.Exited(): // 신호로 죽음
 		p.partial, p.why = true, "gossh 가 강제로 종료됨"
 	case werr != nil && !errors.Is(werr, exec.ErrWaitDelay) && len(p.ok) == 0:
+		if esink.firstErr != "" {
+			return probe{}, fmt.Errorf("gossh 가 실패했습니다: %v (%s)", werr, esink.firstErr)
+		}
 		return probe{}, fmt.Errorf("gossh 가 실패했습니다: %v", werr)
 	}
 	return p, nil
@@ -224,7 +238,7 @@ func (r CheckReport) Text() string {
 	if r.Err != nil {
 		return strings.Join(append([]string{"점검 실패: " + r.Err.Error() + " (상태는 바꾸지 않았습니다)"}, r.Warn...), "\n")
 	}
-	out := []string{fmt.Sprintf("대상 %d대 (서비스 전 일자는 전체, 지난 일자는 HW장애만) · 접속 %d대", r.Target, r.OK)}
+	out := []string{fmt.Sprintf("대상 %d대 (VM 제외 전체) · 접속 %d대", r.Target, r.OK)}
 	if r.Why != "" {
 		out = append(out, r.Why, fmt.Sprintf("결과가 없는 %d대는 확인하지 못해 이전 상태를 유지합니다", r.Unknown))
 	}
@@ -301,14 +315,14 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 			was := rec.Reach
 			switch {
 			case up:
-				rec.Reach, rec.SeenAt = true, at
+				rec.Reach, rec.Checked, rec.SeenAt = true, true, at
 				if ht != "?" || rec.HTReal == "" { // Thread 줄이 없으면 알고 있던 HT 를 유지한다
 					rec.HTReal = ht
 				}
 			case p.partial:
 				rep.Unknown++
 			default:
-				rec.Reach = false
+				rec.Reach, rec.Checked = false, true
 			}
 			if rec.Reach {
 				rep.OK++
@@ -318,7 +332,10 @@ func (e *Engine) RunCheck(ctx context.Context, l *CheckLock, kind string) (rep C
 				continue
 			}
 			why := "HW장애"
-			if days(today, rec.Info.Date) < 1 {
+			switch {
+			case rec.Info.YN == "Y" || rec.IDate != "":
+				why = "투입완료"
+			case days(today, rec.Info.Date) < 1:
 				why = "서비스 전"
 			}
 			item := fmt.Sprintf("%s  (%s, %s)", name, rec.Info.Date, why)

@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/gdamore/tcell/v2"
 )
@@ -37,6 +36,8 @@ type ui struct {
 
 	tab, sel, listTop, histTop int
 	filter                     string // 선택한 서비스일자, "" 전체
+	statusFilter               string // 상태 필터 ("" 전체, fault, unreach, vm, plan, done)
+	search                     string // 검색어
 	hideDone, block            bool   // block: 반원을 블록 문자로
 	msg                        string
 	mouse                      mouseState
@@ -89,7 +90,7 @@ func (u *ui) update(lc *ListChange) {
 	}
 }
 
-// watch 는 1초마다 파일을 보고, 화면에 보이는 것이 바뀌었을 때만 알린다.
+// poll 은 파일·시각 변화를 확인한다 (수동 갱신/시험용).
 func (u *ui) poll(slot *string) (bool, *ListChange) {
 	changed, lc := u.e.Refresh() // 날짜와 누락 점검이 바뀐 것도 여기서 알린다
 	if s := nextSlot(u.e.now()); s != *slot {
@@ -98,27 +99,8 @@ func (u *ui) poll(slot *string) (bool, *ListChange) {
 	return changed, lc
 }
 
-func (u *ui) watch(ctx context.Context, out chan<- *ListChange) {
-	t := time.NewTicker(time.Second)
-	defer t.Stop()
-	slot := nextSlot(u.e.now())
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		if changed, lc := u.poll(&slot); changed {
-			select {
-			case out <- lc:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}
-}
-
 // loop 는 종료할 때까지 돈다. sig 를 받으면 그 신호를 돌려준다.
+// 자동 감시는 하지 않고, 시작 시 조사와 r(새로고침) 때 갱신한다.
 func (u *ui) loop(sig <-chan os.Signal) os.Signal {
 	events := make(chan tcell.Event, 4096)
 	go func() {
@@ -134,8 +116,6 @@ func (u *ui) loop(sig <-chan os.Signal) os.Signal {
 			}
 		}
 	}()
-	changes := make(chan *ListChange, 1)
-	go u.watch(u.ctx, changes)
 
 	for {
 		u.draw()
@@ -152,8 +132,6 @@ func (u *ui) loop(sig <-chan os.Signal) os.Signal {
 					more = false
 				}
 			}
-		case lc := <-changes:
-			u.update(lc)
 		case f := <-u.jobDone:
 			u.finishJob(f)
 		}
@@ -297,6 +275,7 @@ func runTUI(e *Engine) int {
 		u.msg = "점프 서버를 " + confName + " 에 저장했습니다: JUMP=" + jump
 	}
 	u.copyWait = ttyCopyWait(scr, sig)
+	u.startCheck(false)
 	got := u.loop(sig)
 	fini()
 	u.close()

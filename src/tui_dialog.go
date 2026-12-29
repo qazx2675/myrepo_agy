@@ -313,6 +313,35 @@ func (d *memoDlg) key(u *ui, ev *tcell.EventKey) {
 	}
 }
 
+// ---- 목록 검색
+
+type filterDlg struct {
+	ed *editor
+}
+
+func (d *filterDlg) editor() *editor { return d.ed }
+func (d *filterDlg) release()        {}
+
+func (d *filterDlg) draw(u *ui, c *canvas) {
+	dlgTitle(c, "서버 목록 검색 (hostname · 모델 · 벤더 · 업무 · 사업부 · 비고)")
+	d.ed.draw(u, c, 2, 3, 100, 1)
+	c.put(2, 5, "Enter 적용 (빈칸이면 해제) · Esc 닫기 (이전 검색 유지)", cDim)
+	u.drawDlgMsg(c)
+}
+
+func (d *filterDlg) key(u *ui, ev *tcell.EventKey) {
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		u.dlg = nil
+	case tcell.KeyEnter:
+		u.search = strings.TrimSpace(d.ed.text())
+		u.dlg = nil
+		u.resetSel()
+	default:
+		d.ed.key(ev)
+	}
+}
+
 // ---- 서비스 가동 요청 뒤 인시던트명 입력
 
 type askDlg struct {

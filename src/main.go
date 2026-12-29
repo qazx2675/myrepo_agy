@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 // helpText 는 실행한 이름으로 안내한다 (gosh 에서는 srv_handover, 단독 배포는 ./srv_handover_os8).
 func helpText(run string) string {

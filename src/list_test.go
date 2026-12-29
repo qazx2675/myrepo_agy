@@ -81,8 +81,11 @@ func TestStatus(t *testing.T) {
 		{past, "N", false, HostData{Reach: true}, Ready, true},
 		{past, "N", false, HostData{Confirmed: true}, Incident, true},
 		{past, "Y", false, HostData{}, Done, false},
+		{past, "Y", false, HostData{Checked: true, Reach: true}, Done, false},
+		{past, "Y", false, HostData{Checked: true, Reach: false}, Unreachable, false},
 		{past, "N", false, HostData{IDate: today}, Need, false},
 		{past, "N", false, HostData{IDate: today, Inc: "INC"}, Done, false},
+		{past, "N", false, HostData{IDate: today, Inc: "INC", Checked: true, Reach: false}, Unreachable, false},
 		{today, "N", false, HostData{}, Plan, false},
 		{future, "N", false, HostData{Reach: true}, PlanOK, false},
 		{past, "N", true, HostData{}, Down, true},
@@ -100,6 +103,9 @@ func TestStatus(t *testing.T) {
 		if c.vm && (h.target(today) || h.IsDone()) {
 			t.Errorf("%d: VM must not be check target or done", i)
 		}
+		if !c.vm && !h.target(today) {
+			t.Errorf("%d: non-VM must be check target", i)
+		}
 	}
 	vmHost := Host{Row: Row{Date: past, HT: "ON", YN: "N", VM: true}, HostData: HostData{HTReal: "OFF"}}
 	if vmHost.HTBad() || vmHost.HTText() != "ON (점검 제외)" {
@@ -108,6 +114,40 @@ func TestStatus(t *testing.T) {
 	for d, want := range map[string]string{past: "D+1", today: "D-Day", future: "D-2"} {
 		if got := DPlus(today, d); got != want {
 			t.Error(d, got)
+		}
+	}
+}
+
+func TestFilterHosts(t *testing.T) {
+	hosts := []Host{
+		{Row: Row{Host: "web-01", Vendor: "DELL", Model: "R650", Job: "web", BU: "A사업부", Note: "보드교체"}, Status: Down},
+		{Row: Row{Host: "db-01", Vendor: "HPE", Model: "DL380", Job: "db", BU: "B사업부"}, Status: Unreachable},
+		{Row: Row{Host: "vm-01", Vendor: "VMWARE", Model: "VM", Job: "api", BU: "A사업부", VM: true}, Status: VM},
+		{Row: Row{Host: "new-01", Vendor: "DELL", Model: "R750", Job: "web", BU: "C사업부"}, Status: Plan},
+		{Row: Row{Host: "done-01", Vendor: "DELL", Model: "R650", Job: "web", BU: "A사업부"}, Status: Done},
+	}
+	cases := []struct {
+		filter, search string
+		want           string
+	}{
+		{"", "", "web-01,db-01,vm-01,new-01,done-01"},
+		{"fault", "", "web-01"},
+		{"unreach", "", "db-01"},
+		{"vm", "", "vm-01"},
+		{"plan", "", "new-01"},
+		{"done", "", "done-01"},
+		{"", "dl380", "db-01"},
+		{"", "보드", "web-01"},
+		{"fault", "a사업부", "web-01"},
+		{"unreach", "web-01", ""},
+	}
+	for _, c := range cases {
+		var names []string
+		for _, h := range FilterHosts(hosts, c.filter, c.search) {
+			names = append(names, h.Host)
+		}
+		if got := strings.Join(names, ","); got != c.want {
+			t.Errorf("filter=%q search=%q: got %q want %q", c.filter, c.search, got, c.want)
 		}
 	}
 }

@@ -139,7 +139,7 @@ b.key('q'); b.end(0)
 # 마우스: 켜기, 누르기, 복사 화면에서 끄기, 다시 켜기, 끝낼 때 끄기
 t=T(); t.want('상태별 대수'); assert t.mouse() is True,'mouse on'
 at=len(t.raw); t.click('3 이력'); t.want('작업 이력',at); at=len(t.raw); t.click('1 현황'); t.want('상태별 대수',at); ok('마우스: 탭 누르기')
-at=len(t.raw); t.click('] 다음일'); t.want('만 (Esc',at); t.key('\x1b'); t.pump(.3); ok('마우스: 아래 키 안내 누르기')
+at=len(t.raw); t.click('] 다음'); t.want('만 (Esc',at); t.key('\x1b'); t.pump(.3); ok('마우스: 아래 키 안내 누르기')
 at=len(t.raw); t.click('s 요약'); t.want('Enter 를 누르면',at); t.pump(.3); out=t.raw[at:]
 assert t.mouse() is False,'복사 화면에서 마우스가 켜져 있음'
 assert out.rfind(b'\x1b[?1000l')<out.find('서버 이관 현황'.encode()),'글을 찍은 뒤에 마우스를 끔'
