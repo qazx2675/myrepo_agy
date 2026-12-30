@@ -1079,9 +1079,17 @@ func TestWeeklyMailDialog(t *testing.T) {
 	if f, to := WeeklyRange(mon, -1); f != "2026-12-14" || to != "2026-12-20" {
 		t.Fatalf("Monday offset -1: %s ~ %s", f, to)
 	}
+	if f, to := WeeklyRange(mon, 1); f != "2026-12-28" || to != "2027-01-03" {
+		t.Fatalf("Monday offset +1: %s ~ %s", f, to)
+	}
 	sat := time.Date(2026, 12, 26, 9, 0, 0, 0, kst)
 	if f, to := WeeklyRange(sat, 0); f != "2026-12-21" || to != "2026-12-26" {
 		t.Fatalf("Saturday offset 0: %s ~ %s", f, to)
+	}
+	// 단일 섹션(HPC만)일 때 * VM 섹션 생략
+	onlyHPC := &Snapshot{History: []Host{{Row: Row{Date: "2026-12-12", Host: "h1", Job: "web", BU: "A"}, HostData: HostData{IDate: "2026-12-26", Inc: "INC-1"}}}}
+	if txt, hn, vn := onlyHPC.WeeklyMail("2026-12-21", "2026-12-26"); hn != 1 || vn != 0 || !strings.Contains(txt, "* HPC") || strings.Contains(txt, "* VM") {
+		t.Fatalf("HPC-only WeeklyMail: hn=%d vn=%d txt=%q", hn, vn, txt)
 	}
 
 	// 2) HPC + VM + 목록 삭제 서버 포함, 탭 구분 표 + w/ㅈ 단축키 + 주간 이동 + 복사
@@ -1110,10 +1118,18 @@ func TestWeeklyMailDialog(t *testing.T) {
 	if !strings.Contains(x.copies[0], wantHPC) || !strings.Contains(x.copies[0], wantVM) {
 		t.Fatalf("unexpected weekly mail copy:\n%s", x.copies[0])
 	}
-	// 이전 주([) 로 이동하면 비어 있음
-	x.press("[")
+	// 버튼 포커스 안정성: '이전 주 ([)' 선택 후 두 번 Enter -> 연속 이전 주(-1 -> -2)로 이동해야 함
+	x.press(tcell.KeyRight, tcell.KeyEnter)
 	x.has("2026-12-14 ~ 2026-12-20 (HPC 0 · VM 0)", "이관 완료된 서버가 없습니다")
-	x.press("]")
+	x.press(tcell.KeyEnter)
+	x.has("2026-12-07 ~ 2026-12-13 (HPC 0 · VM 0)")
+	// '다음 주 (])' 선택 후 두 번 Enter -> 12-21~12-26 복귀, 복사 버튼 오실행 없음
+	x.press(tcell.KeyRight, tcell.KeyEnter, tcell.KeyEnter)
+	x.has("2026-12-21 ~ 2026-12-26 (HPC 2 · VM 1)")
+	if len(x.copies) != 1 {
+		t.Fatalf("navigating back triggered copy: copies=%d", len(x.copies))
+	}
+	x.press("[", "]")
 	x.has("2026-12-21 ~ 2026-12-26 (HPC 2 · VM 1)")
 	x.press("w")
 	if x.u.dlg != nil {

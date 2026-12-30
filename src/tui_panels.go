@@ -1162,7 +1162,7 @@ func (u *ui) drawKeys(c *canvas, h int) {
 	} else {
 		c.fill(0, h-1, c.w, barBg)
 		x := 1
-		compact := c.w < 110
+		compact := c.w < 115
 		var keys [][2]string
 		if compact {
 			keys = [][2]string{

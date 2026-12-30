@@ -184,7 +184,7 @@ func (e *Engine) gosshCmdWithProgress(ctx context.Context, hosts []string, cmdSt
 		}
 	}
 	if len(miss) == 0 {
-		p1.warn = warn
+		p1.partial, p1.why, p1.warn = false, "", warn
 		return p1, nil
 	}
 	if run.Err() != nil {
@@ -213,9 +213,7 @@ func (e *Engine) gosshCmdWithProgress(ctx context.Context, hosts []string, cmdSt
 		p1.partial, p1.why = true, err2.Error()
 		return p1, nil
 	}
-	if p2.partial {
-		p1.partial, p1.why = true, p2.why
-	}
+	p1.partial, p1.why = p2.partial, p2.why
 	return p1, nil
 }
 
@@ -515,21 +513,28 @@ type HTReport struct {
 	Hosts     []string
 	VMHosts   []string // ESXi HT 를 조회한 VM 서버
 	VMResults []string // "host: ESXi HT ..."
+	VMWhy     string   // VM ESXi HT 조사 일부/실패 이유
 	Text      string   // HPC 서버가 모두 일치할 때만 있다
 	Bad       []string // 일치하지 않거나 확인하지 못한 HPC 서버 "host: HT ..."
 	Skip      []string // 조사하는 사이 이관 기록이 취소되어 뺀 서버
-	Why       string   // 확인하지 못한 이유 (점프 서버 접속 실패 ...)
+	Why       string   // HPC 확인하지 못한 이유 (점프 서버 접속 실패 ...)
 	Err       error    // 조사 실패. 상태를 바꾸지 않았다
 }
 
-// Note 는 뺀 서버 안내다. 없으면 "".
+// Note 는 뺀 서버 및 VM ESXi HT 조회 안내다. 없으면 "".
 func (r HTReport) Note() string {
 	var out []string
 	if len(r.Skip) > 0 {
 		out = append(out, "이관 기록이 취소되어 뺀 서버: "+strings.Join(r.Skip, ", "))
 	}
 	if len(r.VMResults) > 0 {
-		out = append(out, "VM(ESXi) HT 조회 결과 (가동 요청 코멘트 제외):\n  "+strings.Join(r.VMResults, "\n  "))
+		head := "VM(ESXi) HT 조회 결과 (가동 요청 코멘트 제외):"
+		if r.VMWhy != "" {
+			head += " [" + r.VMWhy + "]"
+		}
+		out = append(out, head+"\n  "+strings.Join(r.VMResults, "\n  "))
+	} else if r.VMWhy != "" {
+		out = append(out, "VM(ESXi) HT 조회 실패: "+r.VMWhy)
 	}
 	return strings.Join(out, "\n")
 }
@@ -546,8 +551,6 @@ func (r HTReport) Message() string {
 			out = append(out, r.Why)
 		}
 		out = append(out, r.Bad...)
-	} else if r.Why != "" && len(r.VMHosts) > 0 {
-		out = append(out, r.Why)
 	}
 	if n := r.Note(); n != "" {
 		out = append(out, n)
@@ -624,16 +627,10 @@ func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, record
 			pVM = probe{ok: map[string]string{}, partial: true, why: err.Error()}
 		}
 	}
-	why := pHPC.why
-	if why == "" {
-		why = pVM.why
-	} else if pVM.why != "" && pVM.why != why {
-		why += " / " + pVM.why
-	}
 
 	var list []string
 	err := e.apply(func(st *State) error {
-		rep, list = HTReport{Skip: slices.Clone(skip), Why: why}, nil
+		rep, list = HTReport{Skip: slices.Clone(skip), Why: pHPC.why, VMWhy: pVM.why}, nil
 		for _, name := range hpcNames {
 			rec, ok := inList(st, name)
 			if !ok {
@@ -667,6 +664,9 @@ func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, record
 			}
 			if recorded && rec.IDate == "" {
 				rep.Skip = append(rep.Skip, name)
+				continue
+			}
+			if !rec.Info.VM { // 조사하는 동안 일반 서버로 바뀌었다
 				continue
 			}
 			rep.VMHosts = append(rep.VMHosts, name)

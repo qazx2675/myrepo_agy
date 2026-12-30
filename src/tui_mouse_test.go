@@ -370,11 +370,11 @@ HT 불일치 1대
 }
 
 func TestKeyBarFits(t *testing.T) {
-	for _, size := range [][2]int{{96, 26}, {120, 42}} {
+	for _, size := range [][2]int{{96, 26}, {110, 30}, {114, 30}, {120, 42}} {
 		x := newTester(t, mockEnv(t).e, size[0], size[1])
 		d := strings.Split(strings.TrimRight(x.dump(), "\n"), "\n")
 		last := d[len(d)-1]
-		if !strings.Contains(last, "p") || !strings.HasSuffix(last, "종료") || width(last) > size[0] {
+		if !strings.Contains(last, "w") || !strings.Contains(last, "p") || !strings.HasSuffix(last, "종료") || width(last) > size[0] {
 			t.Fatalf("%v keybar invalid (%d): %q", size, width(last), last)
 		}
 		x.press("f")

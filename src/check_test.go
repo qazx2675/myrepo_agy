@@ -375,6 +375,52 @@ func TestTwoStageJumpFallbackAndESXi(t *testing.T) {
 	if calls = v.read("calls.log"); !strings.Contains(calls, "J= HOSTS=vm1,") || !strings.Contains(calls, "J=jump01 HOSTS=vm1,") {
 		t.Fatalf("expected 2-stage jump for vm1:\n%s", calls)
 	}
+
+	// 4) 1단계 신호 종료(p1.partial=true) 후 2단계 정상 완료 시 p1.partial/p1.why 잔류 금지
+	sigThenClean := `#!/bin/bash
+jump=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -w) f=$2; shift 2 ;;
+    -J) jump=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -z "$jump" ]; then
+  echo "web1: __SH_OK__"
+  echo "web1: Thread(s) per core:  2"
+  kill -KILL $$
+fi
+echo "web2: __SH_OK__"
+echo "web2: Thread(s) per core:  2"
+exit 0
+`
+	v.write("gossh", sigThenClean)
+	r = runCheck(t, v.e)
+	must(t, r.Err)
+	if r.Why != "" || r.Unknown != 0 || !host(t, v.e, "web1").Reach || !host(t, v.e, "web2").Reach || host(t, v.e, "db1").Reach {
+		t.Fatalf("stale partial after clean stage 2: rep=%+v db1=%+v", r, host(t, v.e, "db1"))
+	}
+
+	// 5) 혼합(HPC 성공 + VM 실패): HPC 코멘트는 생성되면서 Note()에 VM 실패 이유(VMWhy)가 포함된다
+	hpcOKVMFail := `#!/bin/bash
+cmd=""
+while [ $# -gt 0 ]; do cmd=$1; shift; done
+if [[ "$cmd" == *"esxcli"* ]]; then
+  echo "[점프] 점프 서버 접속 실패: vm jump down" >&2
+  exit 1
+fi
+echo "web1: __SH_OK__"
+echo "web1: Thread(s) per core:  2"
+exit 0
+`
+	v.write("gossh", hpcOKVMFail)
+	l, err = v.e.LockCheck()
+	must(t, err)
+	hr = v.e.RunHT(context.Background(), l, []string{"web1", "vm1"})
+	if hr.Err != nil || !strings.Contains(hr.Text, "web1|web") || !strings.Contains(hr.Note(), "vm jump down") {
+		t.Fatalf("mixed HPC-ok VM-fail lost VMWhy: rep=%+v note=%q", hr, hr.Note())
+	}
 }
 
 func TestFaultOnlyAndDayRollover(t *testing.T) {

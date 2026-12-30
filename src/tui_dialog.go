@@ -503,6 +503,23 @@ func (d *weeklyDlg) data(u *ui) (from, to, text string, hpcN, vmN int) {
 	return from, to, text, hpcN, vmN
 }
 
+func (d *weeklyDlg) moveWeek(u *ui, delta int, focusLabel string) {
+	d.offset += delta
+	d.top = 0
+	if focusLabel == "" {
+		d.focus = 0
+		return
+	}
+	from, to, text, _, _ := d.data(u)
+	for i, b := range d.buttons(u, from, to, text) {
+		if b.label == focusLabel {
+			d.focus = i
+			return
+		}
+	}
+	d.focus = 0
+}
+
 func (d *weeklyDlg) buttons(u *ui, from, to, text string) []button {
 	var btns []button
 	if text != "" {
@@ -513,8 +530,8 @@ func (d *weeklyDlg) buttons(u *ui, from, to, text string) []button {
 		}})
 	}
 	btns = append(btns,
-		button{"이전 주 ([)", func(u *ui) { d.offset--; d.top = 0 }},
-		button{"다음 주 (])", func(u *ui) { d.offset++; d.top = 0 }},
+		button{"이전 주 ([)", func(u *ui) { d.moveWeek(u, -1, "이전 주 ([)") }},
+		button{"다음 주 (])", func(u *ui) { d.moveWeek(u, 1, "다음 주 (])") }},
 		closeButton,
 	)
 	return btns
@@ -581,11 +598,9 @@ func (d *weeklyDlg) key(u *ui, ev *tcell.EventKey) {
 		}
 		switch r {
 		case '[':
-			d.offset--
-			d.top = 0
+			d.moveWeek(u, -1, "")
 		case ']':
-			d.offset++
-			d.top = 0
+			d.moveWeek(u, 1, "")
 		case 'w':
 			u.closeDlg()
 		}
