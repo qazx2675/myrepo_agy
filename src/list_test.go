@@ -145,9 +145,13 @@ func TestStatus(t *testing.T) {
 			t.Errorf("%d: VM must not be done", i)
 		}
 	}
-	vmHost := Host{Row: Row{Date: past, HT: "ON", YN: "N", VM: true}, HostData: HostData{HTReal: "OFF"}}
-	if vmHost.HTBad() || vmHost.HTText() != "ON (점검 제외)" {
-		t.Errorf("VM HT: bad=%v text=%q", vmHost.HTBad(), vmHost.HTText())
+	vmUnprobed := Host{Row: Row{Date: past, HT: "ON", YN: "N", VM: true}}
+	if vmUnprobed.HTBad() || vmUnprobed.HTText() != "ON (점검 제외)" {
+		t.Errorf("unprobed VM HT: bad=%v text=%q", vmUnprobed.HTBad(), vmUnprobed.HTText())
+	}
+	vmProbed := Host{Row: Row{Date: past, HT: "ON", YN: "N", VM: true}, HostData: HostData{HTReal: "OFF"}}
+	if !vmProbed.HTBad() || vmProbed.HTText() != "목록 ON ≠ 실제 OFF" {
+		t.Errorf("probed VM HT: bad=%v text=%q", vmProbed.HTBad(), vmProbed.HTText())
 	}
 	for d, want := range map[string]string{prev: "D+1", today: "D-Day", future: "D-2"} {
 		if got := DPlus(today, d); got != want {

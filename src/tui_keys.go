@@ -9,7 +9,7 @@ import (
 )
 
 // 한글 입력 상태에서 누른 키도 같은 자리의 영문 키로 받는다.
-var jamo = map[rune]rune{'ㅑ': 'i', 'ㅊ': 'c', 'ㄷ': 'e', 'ㄱ': 'r', 'ㅡ': 'm', 'ㅂ': 'q', 'ㄴ': 's', 'ㄹ': 'f', 'ㅔ': 'p'}
+var jamo = map[rune]rune{'ㅑ': 'i', 'ㅊ': 'c', 'ㄷ': 'e', 'ㄱ': 'r', 'ㅡ': 'm', 'ㅂ': 'q', 'ㄴ': 's', 'ㄹ': 'f', 'ㅔ': 'p', 'ㅈ': 'w'}
 
 func (u *ui) handle(ev tcell.Event) {
 	switch ev := ev.(type) {
@@ -180,6 +180,10 @@ func (u *ui) openProgress() {
 	u.dlg = d
 }
 
+func (u *ui) openWeekly() {
+	u.dlg = &weeklyDlg{}
+}
+
 func (u *ui) key(ev *tcell.EventKey) {
 	if u.filterMode {
 		switch ev.Key() {
@@ -257,6 +261,8 @@ func (u *ui) key(ev *tcell.EventKey) {
 			u.request()
 		case 'e':
 			u.excel()
+		case 'w':
+			u.openWeekly()
 		case 'i':
 			u.openRecord("")
 		case 'r':
@@ -440,19 +446,16 @@ func (u *ui) openRecord(text string) {
 	u.dlg = &recordDlg{ed: newEditor(text, true), locks: map[string]*HostLocks{}, dirty: true}
 }
 
-// showRecord 는 기록 결과를 저장하고, 비-VM 서버의 HT 조사를 백그라운드로 실행한다.
+// showRecord 는 기록 결과를 저장하고, 기록된 서버(HPC: lscpu, VM: ESXi esxcli)의 HT 조사를 백그라운드로 실행한다.
 // 완료 시 강제 팝업을 띄우지 않으며, p 로 진행/결과 및 가동 요청 코멘트를 확인할 수 있다.
 func (u *ui) showRecord(res RecordResult, left string) {
-	var saved []string // 같은 서버를 두 번 쓴 입력도 한 번만 조사한다. VM 은 제외한다
+	var saved []string // 같은 서버를 두 번 쓴 입력도 한 번만 조사한다
 	seen := map[string]bool{}
 	for _, name := range res.Saved {
 		if seen[name] {
 			continue
 		}
 		seen[name] = true
-		if h, ok := u.snap.Host(name); ok && h.VM {
-			continue
-		}
 		saved = append(saved, name)
 	}
 	summary := strings.Join(res.Text(u.snap), "\n")

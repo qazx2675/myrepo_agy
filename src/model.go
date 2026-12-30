@@ -127,12 +127,12 @@ func statusOf(r Row, d HostData, today string) Status {
 }
 
 func (h Host) HTBad() bool {
-	return !h.VM && (h.HTReal == "ON" || h.HTReal == "OFF") && h.HTReal != h.HT
+	return (h.HTReal == "ON" || h.HTReal == "OFF") && h.HTReal != h.HT
 }
 
 func (h Host) HTText() string {
 	switch {
-	case h.VM:
+	case h.VM && h.HTReal == "":
 		return h.HT + " (점검 제외)"
 	case h.HTReal == "":
 		return h.HT + " (미조사)"

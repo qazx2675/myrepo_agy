@@ -292,33 +292,88 @@ func TestCheckAndHTSkipVM(t *testing.T) {
 		t.Fatalf("VM in confirm request: %s", req)
 	}
 
-	// 혼합 HT 조사: web1 만 조사하고 vm-past 는 제외
+	// 혼합 HT 조사: web1 은 lscpu(코멘트 포함), vm-past 는 ESXi esxcli(HT 만 저장, 코멘트 제외)
 	l, err := v.e.LockCheck()
 	must(t, err)
 	hr := v.e.RunHT(context.Background(), l, []string{"web1", "vm-past"})
 	if hr.Err != nil || !strings.Contains(hr.Text, "web1|web") || strings.Contains(hr.Text, "vm-past") ||
-		len(hr.VMSkip) != 1 || hr.VMSkip[0] != "vm-past" || !strings.Contains(hr.Note(), "vm-past") {
+		len(hr.VMHosts) != 1 || hr.VMHosts[0] != "vm-past" || !strings.Contains(hr.Note(), "vm-past: ESXi HT OFF · 일치") {
 		t.Fatalf("mixed RunHT: %+v", hr)
 	}
-	if h := host(t, v.e, "vm-past"); h.HTReal != "" {
-		t.Fatalf("vm-past HTReal mutated: %+v", h)
+	if h := host(t, v.e, "vm-past"); h.HTReal != "OFF" || h.Reach {
+		t.Fatalf("vm-past after RunHT: %+v", h)
 	}
 
-	// VM 만 HT 조사: gossh 를 부르지 않고 성공
-	v.e.Cfg.Gossh = "/nonexistent"
+	// VM 만 HT 조사: ESXi HT 조회 후 코멘트는 만들지 않고 VM 결과만 반환
+	v.write("ht_on.txt", "vm-past\n")
 	l, err = v.e.LockCheck()
 	must(t, err)
 	hr = v.e.RunHT(context.Background(), l, []string{"vm-past"})
-	if hr.Err != nil || hr.Text != "" || len(hr.VMSkip) != 1 || hr.VMSkip[0] != "vm-past" || !strings.Contains(hr.Message(), "vm-past") {
-		t.Fatalf("vm-only RunHT: %+v", hr)
+	if hr.Err != nil || hr.Text != "" || len(hr.VMHosts) != 1 || !strings.Contains(hr.Message(), "vm-past: ESXi HT 목록 OFF ≠ 실제 ON") {
+		t.Fatalf("vm-only RunHT: %+v msg=%q", hr, hr.Message())
+	}
+	if h := host(t, v.e, "vm-past"); h.HTReal != "ON" || !h.HTBad() {
+		t.Fatalf("vm-past mismatch not recorded: %+v", h)
 	}
 
-	// VM 만 있는 목록 점검: gossh 를 부르지 않고 대상 0
+	// VM 만 있는 목록 일반 점검: gossh 를 부르지 않고 대상 0
+	v.e.Cfg.Gossh = "/nonexistent"
 	v.write("servers.txt", "2026-12-12\tVM\tVMWARE\tvm-only\tweb\tA사업부\tOFF\tN\t\tO\n")
 	v.e.Refresh()
 	r = runCheck(t, v.e)
 	if r.Err != nil || r.Target != 0 || r.OK != 0 {
 		t.Fatalf("vm-only RunCheck: %+v", r)
+	}
+}
+
+func TestTwoStageJumpFallbackAndESXi(t *testing.T) {
+	v := newEnv(t)
+	v.write("srv_handover.conf", "JUMP=jump01\n")
+	v.write("servers.txt", testList+
+		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tON\tN\tESXi\tO\n")
+	v.write("up.txt", "web1\n")                // 직접 접속 가능
+	v.write("jump_up.txt", "web2\ndb1\nvm1\n") // 경유(jump01)로만 접속 가능
+	v.write("ht_on.txt", "web1\nweb2\nvm1\n")
+	v.e.Refresh()
+
+	// 1) 일반 점검: 1단계 직접(web1 성공) -> 2단계 -J jump01(미응답 web2,db1,new1 만 재시도, web1 미포함)
+	r := runCheck(t, v.e)
+	must(t, r.Err)
+	if r.Target != 4 || r.OK != 3 {
+		t.Fatalf("2-stage check counts: %+v", r)
+	}
+	if !host(t, v.e, "web1").Reach || !host(t, v.e, "web2").Reach || !host(t, v.e, "db1").Reach || host(t, v.e, "new1").Reach {
+		t.Fatalf("reachability mismatch after 2-stage check")
+	}
+	calls := v.read("calls.log")
+	if !strings.Contains(calls, "J= HOSTS=web1,web2,db1,new1,") || !strings.Contains(calls, "J=jump01 HOSTS=web2,db1,new1,") {
+		t.Fatalf("unexpected 2-stage calls:\n%s", calls)
+	}
+
+	// 2) 전부 직접 접속 가능하면 2단계 -J 를 호출하지 않는다
+	must(t, os.Remove(filepath.Join(v.dir, "calls.log")))
+	v.write("up.txt", "web1\nweb2\ndb1\nnew1\n")
+	must(t, runCheck(t, v.e).Err)
+	if calls = v.read("calls.log"); strings.Contains(calls, "J=jump01") {
+		t.Fatalf("jump should be skipped when all direct succeed:\n%s", calls)
+	}
+
+	// 3) i 이관 후 ESXi VM(vm1): 직접 실패 -> -J jump01 경유 ESXi HT=ON 조회
+	must(t, os.Remove(filepath.Join(v.dir, "calls.log")))
+	v.write("up.txt", "")
+	_, err := v.e.Record(nil, ParseRecord("vm1 INC-ESXI"))
+	must(t, err)
+	l, err := v.e.LockCheck()
+	must(t, err)
+	hr := v.e.RunRecordHT(context.Background(), l, []string{"vm1"})
+	if hr.Err != nil || hr.Text != "" || !strings.Contains(hr.Message(), "vm1: ESXi HT ON · 일치") {
+		t.Fatalf("ESXi jump RunRecordHT: %+v msg=%q", hr, hr.Message())
+	}
+	if h := host(t, v.e, "vm1"); h.HTReal != "ON" || h.Reach {
+		t.Fatalf("vm1 state: %+v", h)
+	}
+	if calls = v.read("calls.log"); !strings.Contains(calls, "J= HOSTS=vm1,") || !strings.Contains(calls, "J=jump01 HOSTS=vm1,") {
+		t.Fatalf("expected 2-stage jump for vm1:\n%s", calls)
 	}
 }
 
@@ -437,9 +492,10 @@ func TestRolloverEdgeCasesAndLegacyState(t *testing.T) {
 func TestLineSinkANSIAndKorean(t *testing.T) {
 	calls := 0
 	sink := &lineSink{
-		want:    map[string]bool{"h1": true, "h2": true},
+		want:    map[string]bool{"h1": true, "h2": true, "esx1": true, "esx2": true},
 		marked:  map[string]bool{},
 		threads: map[string]int{},
+		esxiHT:  map[string]string{},
 		onMark:  func(string) { calls++ },
 	}
 	sink.line("\x1b[32mh1: __SH_OK__\x1b[0m")
@@ -447,13 +503,20 @@ func TestLineSinkANSIAndKorean(t *testing.T) {
 	sink.line("\x1b[32mh1: Thread(s) per core:  2\x1b[0m")
 	sink.line("h2: __SH_OK__")
 	sink.line("h2: 코어당 스레드:  1")
+	sink.line("esx1: __SH_OK__")
+	sink.line("esx1:    Hyperthreading Active: true")
+	sink.line("esx2: __SH_OK__")
+	sink.line("esx2:    Hyperthreading Active: false")
 	if !sink.marked["h1"] || sink.threads["h1"] != 2 {
 		t.Fatalf("h1 ANSI parse failed: marked=%v threads=%v", sink.marked["h1"], sink.threads["h1"])
 	}
 	if !sink.marked["h2"] || sink.threads["h2"] != 1 {
 		t.Fatalf("h2 Korean parse failed: marked=%v threads=%v", sink.marked["h2"], sink.threads["h2"])
 	}
-	if calls != 2 {
-		t.Fatalf("onMark calls=%d want 2", calls)
+	if sink.esxiHT["esx1"] != "ON" || sink.esxiHT["esx2"] != "OFF" {
+		t.Fatalf("ESXi HT parse failed: %+v", sink.esxiHT)
+	}
+	if calls != 4 {
+		t.Fatalf("onMark calls=%d want 4", calls)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -132,4 +133,76 @@ func (e *Engine) SaveOut(kind, text string) (string, error) {
 		}
 		return f.Name(), err
 	}
+}
+
+// WeeklyRange 는 주간 메일 공유 기간(YYYY-MM-DD, 양끝 포함)이다.
+// offset=0: 월요일 실행 시 지난주 월~오늘(월), 화~일 실행 시 이번 주 월~오늘.
+// offset!=0: 기준 주 월요일에서 7*offset 일 이동한 월~일 7일.
+func WeeklyRange(now time.Time, weekOffset int) (from, to string) {
+	t := now.In(kst)
+	wd := int(t.Weekday()) // 일=0, 월=1, ..., 토=6
+	daysSinceMon := (wd + 6) % 7
+	thisMon := time.Date(t.Year(), t.Month(), t.Day()-daysSinceMon, 0, 0, 0, 0, kst)
+	today := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, kst)
+	if weekOffset == 0 {
+		if wd == int(time.Monday) {
+			return thisMon.AddDate(0, 0, -7).Format("2006-01-02"), today.Format("2006-01-02")
+		}
+		return thisMon.Format("2006-01-02"), today.Format("2006-01-02")
+	}
+	anchor := thisMon
+	if wd == int(time.Monday) {
+		anchor = thisMon.AddDate(0, 0, -7)
+	}
+	start := anchor.AddDate(0, 0, 7*weekOffset)
+	end := start.AddDate(0, 0, 6)
+	return start.Format("2006-01-02"), end.Format("2006-01-02")
+}
+
+// WeeklyMail 은 기간(from~to, IDate 기준, 목록 삭제 서버 포함) 내 이관 완료 서버를
+// HPC / VM 섹션별 탭 구분 표로 만든다. 0대인 섹션은 생략한다.
+func (s *Snapshot) WeeklyMail(from, to string) (text string, hpcCount, vmCount int) {
+	var hpc, vm []Host
+	for _, h := range s.History {
+		if h.IDate == "" || h.IDate < from || h.IDate > to {
+			continue
+		}
+		if h.VM {
+			vm = append(vm, h)
+		} else {
+			hpc = append(hpc, h)
+		}
+	}
+	if len(hpc) == 0 && len(vm) == 0 {
+		return "", 0, 0
+	}
+	sortHosts := func(list []Host) {
+		sort.Slice(list, func(i, j int) bool {
+			return cmpKeys(list[i].Date, list[j].Date, list[i].Host, list[j].Host) < 0
+		})
+	}
+	sortHosts(hpc)
+	sortHosts(vm)
+
+	names := make([]string, 0, len(hpc)+len(vm))
+	for _, h := range hpc {
+		names = append(names, h.Host)
+	}
+	for _, h := range vm {
+		names = append(names, h.Host)
+	}
+	const hdr = "서비스일자\tjob종류\t서비스사업부\t투입상태\t투입요청인시던트\t투입요청일자"
+	out := []string{strings.Join(names, ", ") + " 장애처리 완료되어 job 투입 내역 전달드립니다."}
+	addSection := func(title string, list []Host) {
+		if len(list) == 0 {
+			return
+		}
+		out = append(out, "", title, hdr)
+		for _, h := range list {
+			out = append(out, strings.Join([]string{h.Date, h.Job, h.BU, "투입완료", h.Inc, h.IDate}, "\t"))
+		}
+	}
+	addSection("* HPC", hpc)
+	addSection("* VM", vm)
+	return strings.Join(out, "\n"), len(hpc), len(vm)
 }

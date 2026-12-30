@@ -16,20 +16,43 @@ const testList = `서비스일자	모델코드	VENDOR	hostname	job종류	사업�
 2026-12-28	2026012	HPE	new1	db	B사업부	ON	N
 `
 
-// 가짜 gossh: 같은 폴더의 up.txt 에 있는 서버만 접속, ht_on.txt 에 있으면 Thread 2.
+// 가짜 gossh: up.txt(직접), jump_up.txt(-J 경유 시) 서버 접속, ht_on.txt 면 HT ON.
+// esxcli 명령이면 ESXi Hyperthreading Active 형식으로 출력한다.
 const fakeGossh = `#!/bin/bash
 d=$(dirname "$0")
 printf '%s\n' "$@" > "$d/args"
-while [ $# -gt 0 ]; do [ "$1" = -w ] && { f=$2; shift; }; shift; done
+jump=""
+cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -w) f=$2; shift 2 ;;
+    -J) jump=$2; shift 2 ;;
+    -t|-u) shift 2 ;;
+    *) cmd=$1; shift ;;
+  esac
+done
 [ -f "$d/sleep" ] && sleep "$(cat "$d/sleep")"
+printf 'J=%s HOSTS=%s\n' "$jump" "$(tr '\n' ',' < "$f")" >> "$d/calls.log"
 echo "profile: some warning"
 while read -r h; do
-  if grep -qx "$h" "$d/up.txt" 2>/dev/null; then
+  ok=0
+  if [ -z "$jump" ]; then
+    grep -qx "$h" "$d/up.txt" 2>/dev/null && ok=1
+  else
+    grep -qx "$h" "$d/up.txt" 2>/dev/null && ok=1
+    grep -qx "$h" "$d/jump_up.txt" 2>/dev/null && ok=1
+  fi
+  if [ "$ok" = 1 ]; then
     echo "$h: /etc/profile: line 3: oops"
     echo "$h: __SH_OK__"
     grep -qx "$h" "$d/nothread.txt" 2>/dev/null && continue
-    n=1; grep -qx "$h" "$d/ht_on.txt" 2>/dev/null && n=2
-    echo "$h: Thread(s) per core:  $n"
+    if [[ "$cmd" == *"esxcli"* ]]; then
+      v=false; grep -qx "$h" "$d/ht_on.txt" 2>/dev/null && v=true
+      echo "$h:    Hyperthreading Active: $v"
+    else
+      n=1; grep -qx "$h" "$d/ht_on.txt" 2>/dev/null && n=2
+      echo "$h: Thread(s) per core:  $n"
+    fi
   else
     echo "$h: ERROR: SSH fail" >&2
   fi

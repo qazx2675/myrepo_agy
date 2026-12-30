@@ -217,7 +217,7 @@ func other(t *testing.T, path string) func() {
 func TestMainScreen(t *testing.T) {
 	x := newTester(t, mockEnv(t).e, 120, 42)
 	t.Log("\n" + x.dump())
-	x.has("srv_handover v1.4.0", " 1 현황   2 서버 목록   3 이력 ", "전체 21·HW장애 11·전 3", "! 오늘가능 1", "! 가능 3", "HT불일치 1",
+	x.has("srv_handover v1.5.0", " 1 현황   2 서버 목록   3 이력 ", "전체 21·HW장애 11·전 3", "! 오늘가능 1", "! 가능 3", "HT불일치 1",
 		"상태별 대수", "2026년 12월", "점검 08:00 · 수동(r)", "7/14", "■ 2026-12-05  (D+21)  완료 4/6", "app-a01", "■ 완료 7", "오늘 11대", "검색: 호스트명")
 	// 모든 줄이 120칸 이하이고 상자 오른쪽 선이 같은 칸에 있다 (한글 줄맞춤)
 	x.aligned([]int{0, 35, 36, 83, 84, 119}, []int{0, 47, 48, 87, 88, 119})
@@ -888,19 +888,21 @@ func TestTUIVM(t *testing.T) {
 		}
 	}
 
-	// VM 만 이관 기록: gossh 없이 즉시 기록되고 강제 팝업 없이 p 로 확인, 상태는 VM(점검제외) 유지
-	v.e.Cfg.Gossh = "/nonexistent"
+	// VM 만 이관 기록: 백그라운드 ESXi HT 조회 실행, 강제 팝업 없이 p 로 확인, 상태는 VM(점검제외) 유지
+	v.write("up.txt", "vm1\n")
 	x.scr.SetSize(120, 42)
 	x.event(tcell.NewEventResize(120, 42))
 	x.press("i")
 	x.paste("vm1 INC-VM1")
 	x.press(tcell.KeyCtrlS)
-	if x.u.job != nil || x.u.dlg != nil {
-		t.Fatalf("VM 만 기록했는데 job=%v dlg=%v", x.u.job, x.u.dlg)
+	if x.u.job == nil || x.u.dlg != nil {
+		t.Fatalf("VM 기록 후 ESXi HT 조사가 백그라운드로 시작되어야 함: job=%v dlg=%v", x.u.job, x.u.dlg)
 	}
+	x.job()
 	x.press("p")
-	x.has("vm1: 완료 · HT OFF (점검 제외)")
-	if h := host(t, v.e, "vm1"); h.Status != VM || h.IsDone() || h.Inc != "INC-VM1" {
+	x.has("vm1: 완료 · HT OFF · 일치", "VM(ESXi) HT 조회 결과")
+	x.press(tcell.KeyEscape)
+	if h := host(t, v.e, "vm1"); h.Status != VM || h.IsDone() || h.Inc != "INC-VM1" || h.HTReal != "OFF" {
 		t.Fatalf("vm1 status after record: %+v", h)
 	}
 }
@@ -1065,5 +1067,56 @@ func TestAutoModeSkipAndLoopTimer(t *testing.T) {
 	<-done
 	if !strings.Contains(gotLog, "자동(HW장애) 완료") {
 		t.Fatalf("autoTimer did not trigger check in loop: %q", gotLog)
+	}
+}
+
+func TestWeeklyMailDialog(t *testing.T) {
+	// 1) WeeklyRange: 월요일(2026-12-28) -> 지난주 월(12-21)~오늘(12-28), 화~일(2026-12-26 토) -> 이번 주 월(12-21)~오늘(12-26)
+	mon := time.Date(2026, 12, 28, 9, 0, 0, 0, kst)
+	if f, to := WeeklyRange(mon, 0); f != "2026-12-21" || to != "2026-12-28" {
+		t.Fatalf("Monday offset 0: %s ~ %s", f, to)
+	}
+	if f, to := WeeklyRange(mon, -1); f != "2026-12-14" || to != "2026-12-20" {
+		t.Fatalf("Monday offset -1: %s ~ %s", f, to)
+	}
+	sat := time.Date(2026, 12, 26, 9, 0, 0, 0, kst)
+	if f, to := WeeklyRange(sat, 0); f != "2026-12-21" || to != "2026-12-26" {
+		t.Fatalf("Saturday offset 0: %s ~ %s", f, to)
+	}
+
+	// 2) HPC + VM + 목록 삭제 서버 포함, 탭 구분 표 + w/ㅈ 단축키 + 주간 이동 + 복사
+	v := newEnv(t)
+	v.write("servers.txt", testList+
+		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tN\tESXi\tO\n")
+	v.e.Refresh()
+	_, err := v.e.Record(nil, ParseRecord("web1 INC-100\nweb2\nvm1 INC-200"))
+	must(t, err)
+	// web2 를 목록에서 삭제해도 주간 메일 집계에 포함되어야 한다
+	v.write("servers.txt", strings.Replace(testList, "2026-12-12\t2026005\tDELL\tweb2\tweb\tA사업부\tON\tN\n", "", 1)+
+		"2026-12-20\tVM\tVMWARE\tvm1\tweb\tA사업부\tOFF\tN\tESXi\tO\n")
+	v.e.Refresh()
+
+	x := newTester(t, v.e, 120, 42)
+	x.press("ㅈ") // 한글 w
+	x.has("주간 메일 공유 (w) · 2026-12-21 ~ 2026-12-26 (HPC 2 · VM 1)",
+		"web1, web2, vm1 장애처리 완료되어 job 투입 내역 전달드립니다.",
+		"* HPC", "* VM", "투입완료")
+	x.press(tcell.KeyEnter) // 메일 복사
+	if len(x.copies) != 1 {
+		t.Fatalf("copies=%d", len(x.copies))
+	}
+	wantHPC := "2026-12-12\tweb\tA사업부\t투입완료\tINC-100\t2026-12-26\n2026-12-12\tweb\tA사업부\t투입완료\t\t2026-12-26"
+	wantVM := "* VM\n서비스일자\tjob종류\t서비스사업부\t투입상태\t투입요청인시던트\t투입요청일자\n2026-12-20\tweb\tA사업부\t투입완료\tINC-200\t2026-12-26"
+	if !strings.Contains(x.copies[0], wantHPC) || !strings.Contains(x.copies[0], wantVM) {
+		t.Fatalf("unexpected weekly mail copy:\n%s", x.copies[0])
+	}
+	// 이전 주([) 로 이동하면 비어 있음
+	x.press("[")
+	x.has("2026-12-14 ~ 2026-12-20 (HPC 0 · VM 0)", "이관 완료된 서버가 없습니다")
+	x.press("]")
+	x.has("2026-12-21 ~ 2026-12-26 (HPC 2 · VM 1)")
+	x.press("w")
+	if x.u.dlg != nil {
+		t.Fatal("w 로 닫히지 않음")
 	}
 }

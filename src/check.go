@@ -16,11 +16,15 @@ import (
 )
 
 const (
-	marker       = "__SH_OK__"
-	remoteCmd    = `echo __SH_OK__; env LC_ALL=C LANG=C lscpu | grep "^Thread(s) per core"`
-	threadKey    = "Thread(s) per core:"
-	threadKeyKor = "코어당 스레드:"
+	marker        = "__SH_OK__"
+	remoteCmd     = `echo __SH_OK__; env LC_ALL=C LANG=C lscpu | grep "^Thread(s) per core"`
+	remoteCmdESXi = `echo __SH_OK__; esxcli hardware cpu global get`
+	threadKey     = "Thread(s) per core:"
+	threadKeyKor  = "코어당 스레드:"
+	esxiHTKey     = "hyperthreading active:"
 )
+
+var errGosshExec = errors.New("gossh 실행 불가")
 
 // probe 는 gossh 한 번의 결과다.
 type probe struct {
@@ -74,6 +78,7 @@ type lineSink struct {
 	want    map[string]bool
 	marked  map[string]bool
 	threads map[string]int
+	esxiHT  map[string]string
 	onMark  func(host string)
 }
 
@@ -113,6 +118,19 @@ func (s *lineSink) line(l string) {
 			return
 		}
 	}
+	lower := strings.ToLower(text)
+	if strings.HasPrefix(lower, esxiHTKey) {
+		val := strings.TrimSpace(lower[len(esxiHTKey):])
+		if s.esxiHT == nil {
+			s.esxiHT = map[string]string{}
+		}
+		switch val {
+		case "true":
+			s.esxiHT[host] = "ON"
+		case "false":
+			s.esxiHT[host] = "OFF"
+		}
+	}
 }
 
 // gossh 는 hosts 를 한 번에 조사한다. 오류면 어떤 상태도 바꾸면 안 된다.
@@ -121,11 +139,87 @@ func (e *Engine) gossh(ctx context.Context, hosts []string) (probe, error) {
 }
 
 func (e *Engine) gosshWithProgress(ctx context.Context, hosts []string, onProgress func(done, total int, host string)) (probe, error) {
+	return e.gosshCmdWithProgress(ctx, hosts, remoteCmd, onProgress)
+}
+
+// gosshCmdWithProgress 는 1단계 직접 접속 후, JUMP 설정이 있으면 미응답 서버만 2단계 gossh -J 로 재시도한다.
+func (e *Engine) gosshCmdWithProgress(ctx context.Context, hosts []string, cmdStr string, onProgress func(done, total int, host string)) (probe, error) {
 	// 점검 잠금을 가진 상태라서 남아 있는 run-* 는 죽은 실행의 것이다
 	old, _ := filepath.Glob(filepath.Join(e.Cfg.tmpDir(), "run-*"))
 	for _, d := range old {
 		os.RemoveAll(d)
 	}
+	warn := ""
+	jump, _, err := e.Cfg.sharedJump()
+	if err != nil {
+		warn = confName + " 에 점프 서버를 저장하지 못했습니다: " + err.Error()
+	}
+	run, cancel := context.WithTimeout(ctx, e.Cfg.CheckTimeout)
+	defer cancel()
+
+	done, total := 0, len(hosts)
+	onMark := func(host string) {
+		done++
+		if onProgress != nil {
+			onProgress(done, total, host)
+		}
+	}
+
+	p1, err1 := e.gosshOnce(run, ctx, hosts, "", cmdStr, onMark)
+	if ctx.Err() != nil {
+		return probe{}, errors.New("점검을 중단했습니다")
+	}
+	if jump == "" {
+		p1.warn = warn
+		return p1, err1
+	}
+	if err1 != nil && errors.Is(err1, errGosshExec) {
+		return probe{}, err1
+	}
+
+	var miss []string
+	for _, h := range hosts {
+		if _, ok := p1.ok[h]; !ok {
+			miss = append(miss, h)
+		}
+	}
+	if len(miss) == 0 {
+		p1.warn = warn
+		return p1, nil
+	}
+	if run.Err() != nil {
+		if p1.ok == nil {
+			p1.ok = map[string]string{}
+		}
+		p1.partial, p1.why, p1.warn = true, "시간 제한으로 중단", warn
+		return p1, nil
+	}
+
+	p2, err2 := e.gosshOnce(run, ctx, miss, jump, cmdStr, onMark)
+	if ctx.Err() != nil {
+		return probe{}, errors.New("점검을 중단했습니다")
+	}
+	if p1.ok == nil {
+		p1.ok = map[string]string{}
+	}
+	for h, ht := range p2.ok {
+		p1.ok[h] = ht
+	}
+	p1.warn = warn
+	if err2 != nil {
+		if len(p1.ok) == 0 {
+			return probe{}, err2
+		}
+		p1.partial, p1.why = true, err2.Error()
+		return p1, nil
+	}
+	if p2.partial {
+		p1.partial, p1.why = true, p2.why
+	}
+	return p1, nil
+}
+
+func (e *Engine) gosshOnce(run, parent context.Context, hosts []string, jump, cmdStr string, onMark func(host string)) (probe, error) {
 	dir, err := os.MkdirTemp(e.Cfg.tmpDir(), "run-*")
 	if err != nil {
 		return probe{}, err
@@ -136,36 +230,24 @@ func (e *Engine) gosshWithProgress(ctx context.Context, hosts []string, onProgre
 		return probe{}, err
 	}
 	args := []string{"-w", list, "-t", "10"}
-	warn := ""
-	jump, _, err := e.Cfg.sharedJump()
-	if err != nil {
-		warn = confName + " 에 점프 서버를 저장하지 못했습니다: " + err.Error()
-	}
 	if jump != "" {
 		args = append(args, "-J", jump)
 	}
 	if e.Cfg.User != "" {
 		args = append(args, "-u", e.Cfg.User)
 	}
-	args = append(args, remoteCmd)
+	args = append(args, cmdStr)
 
-	done, total := 0, len(hosts)
 	sink := &lineSink{
 		want:    map[string]bool{},
 		marked:  map[string]bool{},
 		threads: map[string]int{},
-		onMark: func(host string) {
-			done++
-			if onProgress != nil {
-				onProgress(done, total, host)
-			}
-		},
+		esxiHT:  map[string]string{},
+		onMark:  onMark,
 	}
 	for _, h := range hosts {
 		sink.want[h] = true
 	}
-	run, cancel := context.WithTimeout(ctx, e.Cfg.CheckTimeout)
-	defer cancel()
 	cmd := exec.CommandContext(run, e.Cfg.Gossh, args...)
 	cmd.Dir = dir // gossh 가 여기에 *_res_off 를 쓴다
 	cmd.Stdout = sink
@@ -175,21 +257,23 @@ func (e *Engine) gosshWithProgress(ctx context.Context, hosts []string, onProgre
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
-		return probe{}, fmt.Errorf("gossh 를 실행할 수 없습니다: %v", err)
+		return probe{}, fmt.Errorf("%w: gossh 를 실행할 수 없습니다: %v", errGosshExec, err)
 	}
 	werr := cmd.Wait()
 	if len(sink.buf) > 0 {
 		sink.line(string(sink.buf))
 	}
 	esink.line()
-	if ctx.Err() != nil {
+	if parent.Err() != nil {
 		return probe{}, errors.New("점검을 중단했습니다")
 	}
 
-	p := probe{ok: map[string]string{}, warn: warn}
+	p := probe{ok: map[string]string{}}
 	for h := range sink.marked {
 		p.ok[h] = "?"
-		if n, ok := sink.threads[h]; ok {
+		if ht, ok := sink.esxiHT[h]; ok {
+			p.ok[h] = ht
+		} else if n, ok := sink.threads[h]; ok {
 			p.ok[h] = "OFF"
 			if n > 1 {
 				p.ok[h] = "ON"
@@ -428,13 +512,14 @@ func (e *Engine) RunCheckMode(ctx context.Context, l *CheckLock, kind string, fa
 
 // HTReport 는 HT 조사와 서비스 가동 요청 코멘트다.
 type HTReport struct {
-	Hosts  []string
-	Text   string   // 모두 일치할 때만 있다
-	Bad    []string // 일치하지 않거나 확인하지 못한 서버 "host: HT ..."
-	Skip   []string // 조사하는 사이 이관 기록이 취소되어 뺀 서버
-	VMSkip []string // VM 서버라 HT 조사에서 제외한 서버
-	Why    string   // 확인하지 못한 이유 (점프 서버 접속 실패 ...)
-	Err    error    // 조사 실패. 상태를 바꾸지 않았다
+	Hosts     []string
+	VMHosts   []string // ESXi HT 를 조회한 VM 서버
+	VMResults []string // "host: ESXi HT ..."
+	Text      string   // HPC 서버가 모두 일치할 때만 있다
+	Bad       []string // 일치하지 않거나 확인하지 못한 HPC 서버 "host: HT ..."
+	Skip      []string // 조사하는 사이 이관 기록이 취소되어 뺀 서버
+	Why       string   // 확인하지 못한 이유 (점프 서버 접속 실패 ...)
+	Err       error    // 조사 실패. 상태를 바꾸지 않았다
 }
 
 // Note 는 뺀 서버 안내다. 없으면 "".
@@ -443,8 +528,8 @@ func (r HTReport) Note() string {
 	if len(r.Skip) > 0 {
 		out = append(out, "이관 기록이 취소되어 뺀 서버: "+strings.Join(r.Skip, ", "))
 	}
-	if len(r.VMSkip) > 0 {
-		out = append(out, "VM 서버는 HT 조사에서 제외했습니다: "+strings.Join(r.VMSkip, ", "))
+	if len(r.VMResults) > 0 {
+		out = append(out, "VM(ESXi) HT 조회 결과 (가동 요청 코멘트 제외):\n  "+strings.Join(r.VMResults, "\n  "))
 	}
 	return strings.Join(out, "\n")
 }
@@ -461,6 +546,8 @@ func (r HTReport) Message() string {
 			out = append(out, r.Why)
 		}
 		out = append(out, r.Bad...)
+	} else if r.Why != "" && len(r.VMHosts) > 0 {
+		out = append(out, r.Why)
 	}
 	if n := r.Note(); n != "" {
 		out = append(out, n)
@@ -468,8 +555,8 @@ func (r HTReport) Message() string {
 	return strings.Join(out, "\n")
 }
 
-// RunHT 는 hosts 의 HT 를 조사해 저장하고, 모두 목록과 같으면 가동 요청 코멘트를 만든다. l 을 푼다.
-// 접속 상태는 바꾸지 않는다.
+// RunHT 는 hosts 의 HT 를 조사해 저장하고, HPC 가 모두 목록과 같으면 가동 요청 코멘트를 만든다. l 을 푼다.
+// VM(O) 서버는 ESXi HT 만 조회해 저장한다. 접속 상태는 바꾸지 않는다.
 func (e *Engine) RunHT(ctx context.Context, l *CheckLock, hosts []string) HTReport {
 	return e.runHT(ctx, l, hosts, false, nil)
 }
@@ -487,35 +574,67 @@ func (e *Engine) RunRecordHTWithProgress(ctx context.Context, l *CheckLock, host
 func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, recorded bool, onProgress func(done, total int, host string)) (rep HTReport) {
 	defer l.Release()
 	s := e.read()
-	var names, skip, vmSkip []string
+	var hpcNames, vmNames, skip []string
 	for _, n := range hosts {
 		h, ok := s.Host(n)
 		switch {
 		case ok && recorded && h.IDate == "":
 			skip = append(skip, n)
 		case ok && h.VM:
-			vmSkip = append(vmSkip, n)
+			vmNames = append(vmNames, n)
 		case ok:
-			names = append(names, n)
+			hpcNames = append(hpcNames, n)
 		}
 	}
-	if len(names) == 0 && (len(skip) > 0 || len(vmSkip) > 0) {
-		rep.Skip, rep.VMSkip = skip, vmSkip
+	total := len(hpcNames) + len(vmNames)
+	if total == 0 && len(skip) > 0 {
+		rep.Skip = skip
 		return rep
 	}
-	if len(names) == 0 {
+	if total == 0 {
 		rep.Err = errors.New("대상 서버가 없습니다")
 		return rep
 	}
-	p, err := e.gosshWithProgress(ctx, names, onProgress)
-	if err != nil {
-		rep.Err = err
-		return rep
+
+	done := 0
+	stepProgress := func(_, _ int, host string) {
+		done++
+		if onProgress != nil {
+			onProgress(done, total, host)
+		}
 	}
+	pHPC := probe{ok: map[string]string{}}
+	if len(hpcNames) > 0 {
+		var err error
+		pHPC, err = e.gosshCmdWithProgress(ctx, hpcNames, remoteCmd, stepProgress)
+		if err != nil {
+			rep.Err = err
+			return rep
+		}
+	}
+	pVM := probe{ok: map[string]string{}}
+	if len(vmNames) > 0 {
+		var err error
+		pVM, err = e.gosshCmdWithProgress(ctx, vmNames, remoteCmdESXi, stepProgress)
+		if err != nil {
+			if len(hpcNames) == 0 {
+				rep.Err = err
+				return rep
+			}
+			pVM = probe{ok: map[string]string{}, partial: true, why: err.Error()}
+		}
+	}
+	why := pHPC.why
+	if why == "" {
+		why = pVM.why
+	} else if pVM.why != "" && pVM.why != why {
+		why += " / " + pVM.why
+	}
+
 	var list []string
-	err = e.apply(func(st *State) error {
-		rep, list = HTReport{Skip: slices.Clone(skip), VMSkip: slices.Clone(vmSkip), Why: p.why}, nil
-		for _, name := range names {
+	err := e.apply(func(st *State) error {
+		rep, list = HTReport{Skip: slices.Clone(skip), Why: why}, nil
+		for _, name := range hpcNames {
 			rec, ok := inList(st, name)
 			if !ok {
 				continue
@@ -525,15 +644,14 @@ func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, record
 				continue
 			}
 			if rec.Info.VM { // 조사하는 동안 VM 으로 바뀌었다
-				rep.VMSkip = append(rep.VMSkip, name)
 				continue
 			}
 			rep.Hosts = append(rep.Hosts, name)
-			got, up := p.ok[name]
+			got, up := pHPC.ok[name]
 			if !up {
 				got = "?"
 			}
-			if up || !p.partial {
+			if up || !pHPC.partial {
 				rec.HTReal = got
 			}
 			h := Host{Row: rec.Info, HostData: HostData{HTReal: got}}
@@ -541,6 +659,26 @@ func (e *Engine) runHT(ctx context.Context, l *CheckLock, hosts []string, record
 				rep.Bad = append(rep.Bad, name+": HT "+h.HTText())
 			}
 			list = append(list, h.Host+"|"+h.Job+"|"+h.BU)
+		}
+		for _, name := range vmNames {
+			rec, ok := inList(st, name)
+			if !ok {
+				continue
+			}
+			if recorded && rec.IDate == "" {
+				rep.Skip = append(rep.Skip, name)
+				continue
+			}
+			rep.VMHosts = append(rep.VMHosts, name)
+			got, up := pVM.ok[name]
+			if !up {
+				got = "?"
+			}
+			if up || !pVM.partial {
+				rec.HTReal = got
+			}
+			h := Host{Row: rec.Info, HostData: HostData{HTReal: got}}
+			rep.VMResults = append(rep.VMResults, name+": ESXi HT "+h.HTText())
 		}
 		return nil
 	})

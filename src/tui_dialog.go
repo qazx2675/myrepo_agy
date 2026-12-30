@@ -485,6 +485,113 @@ func (d *progressDlg) key(u *ui, ev *tcell.EventKey) {
 	}
 }
 
+// ---- 주간 메일 공유 (w)
+
+type weeklyDlg struct {
+	offset int
+	top    int
+	room   int
+	focus  int
+}
+
+func (d *weeklyDlg) editor() *editor { return nil }
+func (d *weeklyDlg) release()        {}
+
+func (d *weeklyDlg) data(u *ui) (from, to, text string, hpcN, vmN int) {
+	from, to = WeeklyRange(u.e.now(), d.offset)
+	text, hpcN, vmN = u.snap.WeeklyMail(from, to)
+	return from, to, text, hpcN, vmN
+}
+
+func (d *weeklyDlg) buttons(u *ui, from, to, text string) []button {
+	var btns []button
+	if text != "" {
+		btns = append(btns, button{"메일 복사", func(u *ui) {
+			u.copyText("weekly", fmt.Sprintf("주간 이관 메일 (%s ~ %s)", from, to), []string{
+				"구분자는 탭(\\t)입니다. 메일·엑셀에 그대로 붙여넣으세요.",
+			}, text, nil)
+		}})
+	}
+	btns = append(btns,
+		button{"이전 주 ([)", func(u *ui) { d.offset--; d.top = 0 }},
+		button{"다음 주 (])", func(u *ui) { d.offset++; d.top = 0 }},
+		closeButton,
+	)
+	return btns
+}
+
+func (d *weeklyDlg) draw(u *ui, c *canvas) {
+	from, to, text, hpcN, vmN := d.data(u)
+	dlgTitle(c, fmt.Sprintf("주간 메일 공유 (w) · %s ~ %s (HPC %d · VM %d)", from, to, hpcN, vmN))
+	body := text
+	if body == "" {
+		body = fmt.Sprintf("해당 기간(%s ~ %s)에 이관 완료된 서버가 없습니다.\n\n[ / ] 키로 이전·다음 주를 확인하세요.", from, to)
+	}
+	lines := wrap(body, max(20, c.w-4))
+	d.room = max(3, c.h-9)
+	d.top = max(0, min(d.top, len(lines)-d.room))
+	show := lines[d.top:min(len(lines), d.top+d.room)]
+	for i, l := range show {
+		c.put(2, 3+i, l, cFg)
+	}
+	y := 3 + len(show) + 1
+	if len(lines) > d.room {
+		c.put(2, y-1, fmt.Sprintf("%d-%d / %d줄 (↑↓ PgUp PgDn)", d.top+1, d.top+len(show), len(lines)), cDim)
+	}
+	btns := d.buttons(u, from, to, text)
+	d.focus = max(0, min(d.focus, len(btns)-1))
+	x := 2
+	for i, b := range btns {
+		fg, bg := cFg, cBar
+		if i == d.focus {
+			fg, bg = cWhite, cSel
+		}
+		x = c.put(x, y, "  "+b.label+"  ", fg, opt{bg, i == d.focus}) + 2
+	}
+	c.put(2, y+2, "←→ 고르기 · Enter 실행 · [ ] 주 이동 · w/Esc 닫기", cDim)
+	u.drawDlgMsg(c)
+}
+
+func (d *weeklyDlg) key(u *ui, ev *tcell.EventKey) {
+	from, to, text, _, _ := d.data(u)
+	btns := d.buttons(u, from, to, text)
+	n := len(btns)
+	d.focus = max(0, min(d.focus, n-1))
+	switch ev.Key() {
+	case tcell.KeyEscape:
+		u.closeDlg()
+	case tcell.KeyEnter:
+		btns[d.focus].fn(u)
+	case tcell.KeyRight, tcell.KeyTab:
+		d.focus = (d.focus + 1) % n
+	case tcell.KeyLeft, tcell.KeyBacktab:
+		d.focus = (d.focus + n - 1) % n
+	case tcell.KeyUp:
+		d.top--
+	case tcell.KeyDown:
+		d.top++
+	case tcell.KeyPgUp:
+		d.top -= d.room
+	case tcell.KeyPgDn:
+		d.top += d.room
+	case tcell.KeyRune:
+		r := ev.Rune()
+		if j, ok := jamo[r]; ok {
+			r = j
+		}
+		switch r {
+		case '[':
+			d.offset--
+			d.top = 0
+		case ']':
+			d.offset++
+			d.top = 0
+		case 'w':
+			u.closeDlg()
+		}
+	}
+}
+
 // hostLines 는 hostname 을 중간에서 끊지 않고 w 칸에 맞춰 줄로 나눈다.
 func hostLines(hosts []string, w int) []string {
 	out := []string{""}
